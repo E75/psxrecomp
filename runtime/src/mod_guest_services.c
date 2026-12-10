@@ -27,7 +27,7 @@
  * prologue the C bodies' callers use, so the callee's frame never reaches the
  * live caller frame. */
 #define PSX_HOST_CALL_FRAME     0x100u
-#define PSX_HOST_CALL_ARG_BYTES 32u   /* 16($sp) .. 16($sp)+31: 8 stack args */
+#define PSX_HOST_CALL_ARG_BYTES 64u   /* 16($sp) .. 16($sp)+63: 16 stack args */
 
 static uint32_t s_call_resume[PSX_GUEST_CALL_MAX_DEPTH];  /* 0 = unknown frame */
 int             g_psx_guest_call_depth;
