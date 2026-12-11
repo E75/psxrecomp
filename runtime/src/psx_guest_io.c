@@ -60,6 +60,7 @@ extern void     psx_write_byte(uint32_t addr, uint8_t value);
 #define PSX_BIOS_ROM_BYTES 0x80000u
 #define PSX_SCRATCH_BYTES  0x400u
 #define PSX_CACHE_CTRL     0xFFFE0130u
+#define PSX_NULL_PAGE_BYTES 0x10000u
 
 int psx_guest_addr_is_io(uint32_t addr)
 {
@@ -540,7 +541,9 @@ static LONG io_handle(EXCEPTION_POINTERS* info)
     const ULONG_PTR fault = info->ExceptionRecord->ExceptionInformation[1];
     if (fault > 0xFFFFFFFFull) return EXCEPTION_CONTINUE_SEARCH;
     const uint32_t addr = (uint32_t)fault;
-    if (!psx_guest_addr_is_io(addr) && addr != PSX_CACHE_CTRL) return EXCEPTION_CONTINUE_SEARCH;
+    /* A null guest pointer reads kernel RAM on the PSX; games do it by accident, so serve it too. */
+    if (addr >= PSX_NULL_PAGE_BYTES && !psx_guest_addr_is_io(addr) && addr != PSX_CACHE_CTRL)
+        return EXCEPTION_CONTINUE_SEARCH;
 
     CONTEXT* ctx = info->ContextRecord;
     GuestIoOp op;
