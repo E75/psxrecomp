@@ -3609,6 +3609,15 @@ static int host_refresh_matches_guest_cadence(void) {
     return std::fabs(g_host_refresh_hz - guest_hz) <= guest_hz * 0.02;
 }
 
+/* `frame_rate = 60` means the panel's cadence: a 60.000 target on a 59.94 Hz
+ * panel beats against the guest every 16.7 s (bursts of 18/15 ms swaps). */
+static double present_target_hz(double requested_hz) {
+    if (requested_hz > 0.0 && g_host_refresh_hz > 0.0 &&
+        std::fabs(requested_hz - g_host_refresh_hz) <= g_host_refresh_hz * 0.02)
+        return g_host_refresh_hz;
+    return requested_hz;
+}
+
 static void refresh_host_display_cadence(int force_log, int force_probe) {
 #ifndef PSX_SDL_NO_RENDER
     if (!sdl_window)
@@ -3697,12 +3706,12 @@ static void sync_guest_cadence_to_video_standard(void) {
         refresh_host_display_cadence(1, 0);
     if (g_frame_interpolation && g_gl_active)
         gl_renderer_set_interpolation(g_frame_interpolation, g_host_refresh_hz,
-                                      (double)g_frame_interpolation_fps,
+                                      present_target_hz((double)g_frame_interpolation_fps),
                                       1000.0 / g_frame_period_ms,
                                       g_frame_interpolation_blend);
     if (g_frame_interpolation && g_vk_active)
         vk_renderer_set_interpolation(g_frame_interpolation, g_host_refresh_hz,
-                                      (double)g_frame_interpolation_fps,
+                                      present_target_hz((double)g_frame_interpolation_fps),
                                       1000.0 / g_frame_period_ms,
                                       g_frame_interpolation_blend);
 #endif
@@ -3878,11 +3887,11 @@ extern "C" int psx_mod_set_frame_rate_live(uint32_t fps) {
     const double src_hz = g_frame_period_ms > 0.0 ? 1000.0 / g_frame_period_ms : 59.94;
     if (g_gl_active)
         gl_renderer_set_interpolation(g_frame_interpolation, g_host_refresh_hz,
-                                      (double)fps, src_hz,
+                                      present_target_hz((double)fps), src_hz,
                                       g_frame_interpolation_blend);
     if (g_vk_active)
         vk_renderer_set_interpolation(g_frame_interpolation, g_host_refresh_hz,
-                                      (double)fps, src_hz,
+                                      present_target_hz((double)fps), src_hz,
                                       g_frame_interpolation_blend);
     gl_renderer_set_interpolation_source(g_frame_interpolation_source);
     if (g_vk_active) vk_renderer_set_interpolation_source(g_frame_interpolation_source);
@@ -19313,7 +19322,7 @@ session_reboot:
         if (!netplay_cpu_auth_gpu())
             g_video_scale = gr_scale();
         gl_renderer_set_interpolation(g_frame_interpolation, g_host_refresh_hz,
-                                      (double)g_frame_interpolation_fps,
+                                      present_target_hz((double)g_frame_interpolation_fps),
                                       g_frame_period_ms > 0.0
                                           ? 1000.0 / g_frame_period_ms
                                           : 59.94,
@@ -19336,7 +19345,7 @@ session_reboot:
             const double src_hz = g_frame_period_ms > 0.0
                                 ? 1000.0 / g_frame_period_ms : 30.0;
             vk_renderer_set_interpolation(g_frame_interpolation, g_host_refresh_hz,
-                                          (double)g_frame_interpolation_fps,
+                                          present_target_hz((double)g_frame_interpolation_fps),
                                           src_hz, g_frame_interpolation_blend);
             vk_renderer_set_interpolation_source(g_frame_interpolation_source);
         } else {
