@@ -6167,8 +6167,19 @@ static void gp0_exec_fill_rect(void) {
 
     uint32_t dst_x = gp0_cmd_buf[1] & 0x3F0u;          /* X masked to 16-pixel alignment */
     uint32_t dst_y = (gp0_cmd_buf[1] >> 16) & 0x1FFu;
-    uint32_t width = ((gp0_cmd_buf[2] & 0x3FFu) + 0xFu) & ~0xFu;  /* round up to 16 */
+    uint32_t req_w = gp0_cmd_buf[2] & 0x3FFu;
+    uint32_t width = (req_w + 0xFu) & ~0xFu;  /* round up to 16 */
     uint32_t height = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
+
+    /* vram_extension: the 16-px padding of a wide display clear (682 -> 688)
+     * belongs to the framebuffer, not to the guest texture columns 682..687
+     * past the display edge (ball, shirt numbers): clip it at the gate. */
+    int gx0, gy0, gx1, gy1;
+    if (vram_ext_draw_gate(&gx0, &gy0, &gx1, &gy1) &&
+        (int)dst_x >= gx0 && (int)(dst_x + req_w) - 1 <= gx1 &&
+        (int)(dst_x + width) - 1 > gx1 &&
+        (int)dst_y >= gy0 && (int)(dst_y + height) - 1 <= gy1)
+        width = (uint32_t)(gx1 - (int)dst_x + 1);
 
     /* Fill ignores draw area, mask bits, and draw offset — writes directly to
      * VRAM. Routed through the renderer so it also fills the hi-res
