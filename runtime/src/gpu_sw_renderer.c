@@ -1630,10 +1630,6 @@ uint16_t sw_vram_read(int x, int y) {
     return vram_get(x, y);
 }
 
-uint16_t sw_vram_read_display(int x, int y) {
-    return vram_get_scanout(x, y);
-}
-
 /* ------------------------------------------------------------------ */
 /* Bulk VRAM transfers                                                */
 /* ------------------------------------------------------------------ */

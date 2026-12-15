@@ -5640,14 +5640,6 @@ static void glb_vram_write(int x,int y,uint16_t px){
     up_add(x & (VRAM_W-1), y & (VRAM_H-1), x & (VRAM_W-1), y & (VRAM_H-1));
 }
 static uint16_t glb_vram_read(int x,int y){ depth24_upload_policy(); ensure_cpu(); return sw_vram_read(x,y); }
-/* Scanout read ([video] vram_extension): the wide framebuffer's overflow
- * columns are in the extension plane, everything else in guest VRAM. */
-static uint16_t glb_vram_read_display(int x,int y){
-    depth24_upload_policy(); ensure_cpu();
-    int i = vram_ext_plane_index(x, y);
-    if (i >= 0) return vram_ext_host()[i];
-    return sw_vram_read(x,y);
-}
 static void glb_vram_transfer_in(int x,int y,int w,int h,const uint16_t *d){
     if (pass_refuse_write("upload", x, y, w, h)) return;
     depth24_upload_policy();
@@ -11090,7 +11082,6 @@ static const GpuRenderBackend GL_BACKEND = {
     .draw_line = glb_draw_line, .draw_shaded_line = glb_draw_shaded_line,
     .render_display = glb_render_display, .render_display_hires = glb_render_display_hires,
     .vram_write = glb_vram_write, .vram_read = glb_vram_read,
-    .vram_read_display = glb_vram_read_display,
     .vram_transfer_in = glb_vram_transfer_in, .vram_transfer_out = glb_vram_transfer_out,
     .set_draw_area = glb_set_draw_area, .get_draw_area = glb_get_draw_area,
     .set_draw_offset = glb_set_draw_offset,

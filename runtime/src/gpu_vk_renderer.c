@@ -5131,14 +5131,6 @@ static uint16_t vkb_vram_read(int x, int y) {
     ensure_cpu();   /* gated by s_gpu_dirty; cheap when nothing was drawn */
     return s_vram ? s_vram[y * VRAM_W + x] : 0;
 }
-/* Scanout read ([video] vram_extension): the wide framebuffer's overflow
- * columns are in the extension plane, everything else in guest VRAM. */
-static uint16_t vkb_vram_read_display(int x, int y) {
-    ensure_cpu();
-    int i = vram_ext_plane_index(x, y);
-    if (i >= 0) return vram_ext_host()[i];
-    return s_vram ? s_vram[y * VRAM_W + x] : 0;
-}
 
 /* render_display: CPU readout path (screenshots / debug server / the 24-bit
  * FMV present). Sync the GPU-authoritative VRAM down, then read out via the
@@ -6014,7 +6006,6 @@ static const GpuRenderBackend VK_BACKEND = {
     .render_display_hires          = vkb_render_display_hires,
     .vram_write                    = vkb_vram_write,
     .vram_read                     = vkb_vram_read,
-    .vram_read_display             = vkb_vram_read_display,
     .vram_transfer_in              = vkb_vram_transfer_in,
     .vram_transfer_out             = vkb_vram_transfer_out,
     .set_draw_area                 = vkb_set_draw_area,

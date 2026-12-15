@@ -97,7 +97,7 @@ int  vram_ext_plane_index(int x, int y);
 int  vram_ext_map_x(int x, int y);
 /* The host extension plane: VRAM_EXT_COLS x 512 halfwords, column 0 == guest
  * column VRAM_EXT_X0. Filled by the backend readback, read by the CPU present
- * and by guest GP0 0xC0 reads of the framebuffer. */
+ * (guest GP0 0xC0 reads stay on the guest plane). */
 uint16_t *vram_ext_host(void);
 
 /* Counters (debug server "gpu_state" -> "vram_ext_stats"). */

@@ -4057,18 +4057,14 @@ uint32_t gpu_read_gpuread(void) {
     if (!vram_read_active)
         return gpuread_latch;
 
-    /* Read two 16-bit pixels from VRAM and pack into one 32-bit word.
-     * Routed through the renderer facade: under the GL backend the GPU-side
-     * framebuffer is authoritative and must be synced down before the CPU
-     * array is read (no-op cost on the software backend). The DISPLAY read
-     * follows the [video] vram_extension plane, so a guest that reads back the
-     * wide framebuffer (feedback effects, screenshots) sees the frame and not
-     * the texture pages the extension protected. */
+    /* Facade read syncs GL VRAM down first. Canonical guest plane, never the
+     * vram_extension plane: past the original frame width a guest read is a
+     * texture read (WE2002 composites shirt digits there via GP0 0xC0). */
     uint32_t value = 0;
     for (int i = 0; i < 2; i++) {
         uint16_t rx = (vram_read_x + vram_read_col) % 1024;
         uint16_t ry = (vram_read_y + vram_read_row) % 512;
-        value |= (uint32_t)gr_vram_read_display((int)rx, (int)ry) << (i * 16);
+        value |= (uint32_t)gr_vram_read((int)rx, (int)ry) << (i * 16);
 
         if (++vram_read_col == vram_read_w) {
             vram_read_col = 0;
