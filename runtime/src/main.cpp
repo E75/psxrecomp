@@ -19155,6 +19155,11 @@ session_reboot:
             return 1;
         }
     }
+#ifdef _WIN32
+    /* At normal priority other busy programs take the emulation thread off the
+     * CPU for up to 150 ms; it sleeps between frames, so they still get time. */
+    SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+#endif
     load_input_config(argv[0]);
     /* The launcher / settings.toml / game.toml deadzone (when set) is the
      * user-facing authority; apply it over the input.ini value here, after
