@@ -632,6 +632,11 @@ if(BUILD_TESTING)
     target_include_directories(pgxp_test PRIVATE include)
     add_test(NAME pgxp_test COMMAND pgxp_test)
 
+    # Host VRAM extension: which copy rects are texture data under the wide framebuffer.
+    add_executable(vram_ext_test tests/test_vram_ext.c src/vram_ext.c)
+    target_include_directories(vram_ext_test PRIVATE include)
+    add_test(NAME vram_ext_test COMMAND vram_ext_test)
+
     # psx.enhancement.pgxp at session start (docs/ENHANCEMENTS.md G1.11): the
     # real builtin activation (mod API stubbed) and the pgxp_session.h
     # resolver main.cpp's renderer setup uses, in main.cpp's order. Pins that

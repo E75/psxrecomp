@@ -290,6 +290,11 @@ int vram_ext_plane_index(int x, int y) {
     return y * VRAM_EXT_COLS + (x - VRAM_EXT_X0);
 }
 
+int vram_ext_texture_rect(int x, int y, int w, int h) {
+    if (!s_arc_on || !vram_ext_driving() || w <= 0 || h <= 0) return 0;
+    return x >= VRAM_EXT_X0 && x <= s_arc_x1 && y <= s_arc_y1 && y + h > s_arc_y0;
+}
+
 int vram_ext_map_x(int x, int y) {
     return vram_ext_plane_index(x, y) >= 0 ? x + VRAM_EXT_OFFSET : x;
 }

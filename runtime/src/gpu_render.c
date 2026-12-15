@@ -71,6 +71,7 @@ static GrBackend               g_effective = GR_BACKEND_SOFTWARE;
 static int g_hd_offset_x, g_hd_offset_y;
 static uint32_t g_hd_texture_window;
 static int g_hd_semi, g_hd_perspective;
+static int g_mask_set, g_mask_check;
 static void hd_observe_triangle(int x0,int y0,int u0,int v0,int x1,int y1,int u1,int v1,
     int x2,int y2,int u2,int v2,uint16_t cx,uint16_t cy,uint16_t tp) {
     if (g_effective == GR_BACKEND_OPENGL || !gpu_hd_textures_dump_enabled()) return;
@@ -152,13 +153,13 @@ void gr_refresh_backend(void) {
 }
 
 /* ---- Dispatch wrappers (one line each; forward to the active backend) ---- */
-void gr_init(uint16_t *vram)                         { g_b->init(vram); gpu_hd_textures_set_vram(vram); g_hd_offset_x = g_hd_offset_y = 0; g_hd_texture_window = 0; g_hd_semi = g_hd_perspective = 0; }
+void gr_init(uint16_t *vram)                         { g_b->init(vram); gpu_hd_textures_set_vram(vram); g_hd_offset_x = g_hd_offset_y = 0; g_hd_texture_window = 0; g_hd_semi = g_hd_perspective = 0; g_mask_set = g_mask_check = 0; }
 void gr_set_scale(int scale)                         { g_b->set_scale(scale); }
 int  gr_scale(void)                                  { return g_b->scale(); }
 void gr_set_texture_filter(int bilinear)             { g_b->set_texture_filter(bilinear); }
 int  gr_texture_filter(void)                         { return g_b->texture_filter(); }
 void gr_set_semi_transparency(int e, int m)          { g_b->set_semi_transparency(e, m); g_hd_semi=e; }
-void gr_set_mask_bits(int s, int c)                  { g_b->set_mask_bits(s, c); }
+void gr_set_mask_bits(int s, int c)                  { g_b->set_mask_bits(s, c); g_mask_set = s; g_mask_check = c; }
 void gr_set_texture_window(uint32_t raw)             { g_b->set_texture_window(raw); g_hd_texture_window=raw; }
 void gr_set_color_modulation(int r, int g, int b, int raw) { g_b->set_color_modulation(r, g, b, raw); }
 void gr_set_precise_triangle(int enabled, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
@@ -172,11 +173,30 @@ void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2) {
         g_b->set_perspective_triangle(enabled, q0, q1, q2);
 }
 void gr_fill_rect(int x, int y, int w, int h, uint16_t c)  { g_b->fill_rect(x, y, w, h, c); gpu_hd_textures_invalidate(x, y, w, h); }
+/* A copy wholly inside the wide framebuffer's overflow columns moves texture data, which lives in guest VRAM.
+ * The render target holds framebuffer pixels there, so such a copy runs on guest words like an upload. */
+static void copy_guest_words(int sx, int sy, int dx, int dy, int w, int h) {
+    static uint16_t src[1024 * 512], dst[1024 * 512];
+    const int n = w * h;
+    g_b->vram_transfer_out(sx, sy, w, h, src);
+    if (g_mask_check) g_b->vram_transfer_out(dx, dy, w, h, dst);
+    for (int i = 0; i < n; i++) {
+        if (g_mask_check && (dst[i] & 0x8000)) src[i] = dst[i];
+        else if (g_mask_set) src[i] |= 0x8000;
+    }
+    g_b->vram_transfer_in(dx, dy, w, h, src);
+}
+static void backend_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
+    if (vram_ext_texture_rect(sx, sy, w, h) || vram_ext_texture_rect(dx, dy, w, h))
+        copy_guest_words(sx, sy, dx, dy, w, h);
+    else
+        g_b->copy_rect(sx, sy, dx, dy, w, h);
+}
 void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
-    if (!gpu_hd_textures_active()) { g_b->copy_rect(sx, sy, dx, dy, w, h); return; }
+    if (!gpu_hd_textures_active()) { backend_copy_rect(sx, sy, dx, dy, w, h); return; }
     if (g_effective == GR_BACKEND_VULKAN) g_b->vram_read(0,0);
     gpu_hd_textures_begin_copy(sx,sy,dx,dy,w,h);
-    g_b->copy_rect(sx, sy, dx, dy, w, h);
+    backend_copy_rect(sx, sy, dx, dy, w, h);
     if (g_effective == GR_BACKEND_VULKAN) g_b->vram_read(0,0);
     gpu_hd_textures_end_copy();
 }

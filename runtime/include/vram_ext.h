@@ -93,6 +93,9 @@ int  vram_ext_band_rows(int *y0, int *y1);   /* union of the learned bands */
  * guest pixel that belongs in the extension, else -1. Uses the sticky
  * framebuffer geometry (a plane pixel is the frame, not a draw in progress). */
 int  vram_ext_plane_index(int x, int y);
+/* 1 when a rect lies wholly in the overflow columns and touches the framebuffer rows: texture data in guest
+ * VRAM, never framebuffer. A VRAM copy from or to it must bypass the render target. */
+int  vram_ext_texture_rect(int x, int y, int w, int h);
 /* Host column for guest x at row y (x + VRAM_EXT_OFFSET when redirected). */
 int  vram_ext_map_x(int x, int y);
 /* The host extension plane: VRAM_EXT_COLS x 512 halfwords, column 0 == guest
