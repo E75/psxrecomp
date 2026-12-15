@@ -12,6 +12,7 @@
 #include <cstring>
 #include <algorithm>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -141,6 +142,20 @@ int iso_cdda_native_scan(void* handle) {
     return audio_native_cdda_track_count();
 }
 
+/* Sector reads run on the emulation thread, so a slow or sleeping drive freezes
+ * the game. Read the image once in the background: the OS file cache then
+ * serves every later sector. Holds no memory of its own. */
+void iso_warm_file_cache(const std::string& image) {
+    constexpr size_t kChunk = 1u << 20;
+    std::thread([image] {
+        std::FILE* f = std::fopen(image.c_str(), "rb");
+        if (!f) return;                            /* the reader itself already opened it */
+        std::vector<char> chunk(kChunk);
+        while (std::fread(chunk.data(), 1, kChunk, f) == kChunk) {}
+        std::fclose(f);
+    }).detach();
+}
+
 } /* namespace */
 
 extern "C" {
@@ -151,6 +166,7 @@ void* iso_open(const char* path) {
         delete reader;
         return nullptr;
     }
+    iso_warm_file_cache(reader->GetBinPath());
     return reader;
 }
 

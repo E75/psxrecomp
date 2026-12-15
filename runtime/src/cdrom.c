@@ -3096,8 +3096,11 @@ void cdrom_write(uint32_t addr, uint32_t value) {
 uint32_t cdrom_cycles_to_irq(uint32_t i_mask) {
     if (!(i_mask & (1u << 2))) return 0xFFFFFFFFu;   /* IRQ_CDROM masked */
     uint32_t best = 0xFFFFFFFFu;
-    /* Armed response awaiting presentation (raises bit2 at present_due). */
-    if (cdrom_irq_mask_matches_reason(irq_enable, irq_flag)) {
+    /* Armed response awaiting presentation (raises bit2 at present_due). Once
+     * presented it is latched in I_STAT: no further edge until the guest acks,
+     * and a distance of 0 would make device catch-up step one cycle at a time. */
+    if (!cdrom_intc_request_latched &&
+        cdrom_irq_mask_matches_reason(irq_enable, irq_flag)) {
         int rem = irq_present_rem_cycles();
         uint32_t d = rem > 0 ? (uint32_t)rem : 0u;
         if (d < best) best = d;

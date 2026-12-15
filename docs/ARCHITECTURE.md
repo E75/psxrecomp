@@ -61,7 +61,8 @@ the paths to its generated C. The runtime provides:
   function (static, overlay, or interpreter).
 - **Hardware simulation via MMIO handlers** — GPU (`gpu.c`, `gpu_sw_renderer.c`,
   `gpu_gl_renderer.c`), DMA (`dma.c`), timers (`timers.c`), CD-ROM
-  (`cdrom.c`, `iso_reader.cpp`), MDEC, SIO0 controllers/memory cards
+  (`cdrom.c`, `iso_reader.cpp`; opening an image also reads it once in the
+  background so the OS file cache, not the drive, serves sector reads), MDEC, SIO0 controllers/memory cards
   (`sio.c`, `memcard.c`), SPU (`spu.c`), GTE (`gte.cpp`), and interrupt delivery
   (`interrupts.c`).
 - **Host services** — window/input/audio via SDL3 by default (SDL2 is an
