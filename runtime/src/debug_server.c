@@ -10721,7 +10721,8 @@ static void handle_dynres_check(int id, const char *json)
 
 static void handle_video_info(int id, const char *json)
 {
-    (void)json;
+    const int filter = json_get_int(json, "texture_filter", -1);  /* optional live A/B */
+    if (filter >= 0) psx_mod_set_texture_filter(filter);
     extern void psx_video_resolution_info(int *preset, int *ref_lines, int *requested,
                                           int *hidpi, int *win_w, int *win_h,
                                           int *px_w, int *px_h);

@@ -94,8 +94,10 @@ void psx_mod_counter_add(const char* name, uint32_t delta);
  * Mode 2 uses a bounded palette-aware footprint for proven 3D polygons on
  * OpenGL; untracked UI stays nearest. Mode 3 (smooth 2D, sharp 3D) filters sprites
  * and screen-aligned polygons bilinearly and keeps 3D point sampled. Other backends use bilinear. Add 4 to any
- * mode for perspective-correct gouraud colours on polygons with a perspective weight (OpenGL). A session
+ * mode for perspective-correct gouraud colours on polygons with a perspective weight (OpenGL). Add 8 to
+ * mode 3 to give proven 3D polygons the mode 2 filter instead of point sampling (OpenGL). A session
  * reset restores the player's configured filter. */
+#define PSX_TEXTURE_FILTER_MAX 15
 void psx_mod_set_texture_filter(int mode);
 /* Entry callbacks can make nested guest calls while retaining host registers.
  * Save/load and rewind must wait until that host context has returned. */
