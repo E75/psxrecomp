@@ -957,6 +957,23 @@ int main(void) {
         pgxp_set_tolerance(-1.0f);
     }
 
+    /* --- host-C bodies: an SXY read followed by a plain word store --- */
+    {
+        const uint32_t HOST = 0x80012000u;
+        int32_t hx, hy; uint16_t hz;
+        pgxp_gte_push_sxy(X16, Y16, SZ3, PACKED);
+        pgxp_host_gte_read(14, PACKED);
+        pgxp_host_store32(HOST, PACKED);
+        CHECK(lookup(HOST, PACKED, 160, 80, &hx, &hy, &hz) == PGXP_SRC_DATAFLOW);
+        CHECK(hx == X16 && hy == Y16 && hz == SZ3);
+        /* another word, a non-SXY register and an expired read carry nothing */
+        pgxp_host_store32(HOST + 4, PACKED + 1u);
+        CHECK(lookup(HOST + 4, PACKED + 1u, 161, 80, &hx, &hy, &hz) != PGXP_SRC_DATAFLOW);
+        pgxp_invalidate_all();
+        pgxp_host_store32(HOST + 8, PACKED);
+        CHECK(lookup(HOST + 8, PACKED, 160, 80, &hx, &hy, &hz) != PGXP_SRC_DATAFLOW);
+    }
+
     /* --- stats sanity: dataflow hits were counted --- */
     {
         PGXPStats st;

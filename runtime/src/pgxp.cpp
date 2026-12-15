@@ -118,7 +118,8 @@ static uint32_t s_suppress = 0;
 static int      s_deferred_invalidate = 0;
 
 /* Single hot-path gate for every hook. */
-static int g_pgxp_active = 0;
+extern "C" int g_pgxp_active;
+int g_pgxp_active = 0;
 static inline void recompute_active(void) {
     g_pgxp_active = (s_enabled && s_suppress == 0) ? 1 : 0;
 }
@@ -830,6 +831,41 @@ extern "C" void psx_pgxp_cop2(struct CPUState *cpu, uint32_t instr,
     default:
         return;
     }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Host-C bodies: GTE reads and word stores without a guest register          */
+/* ------------------------------------------------------------------------- */
+
+/* A decompiled body holds a screen position in a C variable, so there is no
+ * GPR to follow. The word itself is the key: an SXY read parks its shadow
+ * here, and a store of exactly that word soon after takes it along. */
+#define PGXP_HOST_SLOTS  1024u                 /* power of two                */
+#define PGXP_HOST_WINDOW 1024u                 /* SXY reads a word stays valid */
+struct PGXPHostWord { PGXPValue pv; uint32_t seq; };
+static PGXPHostWord s_host[PGXP_HOST_SLOTS];
+static uint32_t     s_host_seq = 0;
+
+static inline PGXPHostWord *host_slot(uint32_t value) {
+    return &s_host[(value * 2654435761u) >> 22];
+}
+
+extern "C" void pgxp_host_gte_read(uint32_t reg, uint32_t value) {
+    if (!g_pgxp_active || reg < 12 || reg > 15) return;
+    const PGXPValue *src = &s_gte[reg];
+    if (!pv_live(src) || src->value != value) return;
+    PGXPHostWord *h = host_slot(value);
+    h->pv = *src;
+    h->seq = ++s_host_seq;
+}
+
+extern "C" void pgxp_host_store32(uint32_t addr, uint32_t value) {
+    if (!g_pgxp_active) return;
+    const PGXPHostWord *h = host_slot(value);
+    if (h->pv.value != value || h->pv.gen != s_gen ||
+        s_host_seq - h->seq >= PGXP_HOST_WINDOW) return;
+    PGXPValue *dst = pgxp_ptr_w(addr);
+    if (dst) *dst = h->pv;
 }
 
 /* ------------------------------------------------------------------------- */

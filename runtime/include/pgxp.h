@@ -190,6 +190,14 @@ int pgxp_get_gte_sxy_checked(uint32_t index, uint32_t expect, int check,
  * the SXYP FIFO push on the shadows, others just invalidate/overwrite. */
 void pgxp_gte_reg_written(int reg, uint32_t value);
 
+/* Dataflow for decompiled host-C bodies, which keep a screen position in a C
+ * variable instead of a GPR: call the first after reading a GTE data register,
+ * the second after a 32-bit guest store. Matching is by the exact word within
+ * a short window of SXY reads. Test g_pgxp_active first on hot paths. */
+extern int g_pgxp_active;
+void pgxp_host_gte_read(uint32_t reg, uint32_t value);
+void pgxp_host_store32(uint32_t addr, uint32_t value);
+
 /* --- GPU consumer (gpu.c) ------------------------------------------------ */
 
 enum {
