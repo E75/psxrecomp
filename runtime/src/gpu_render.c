@@ -172,6 +172,8 @@ void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2) {
     if (g_b->set_perspective_triangle)
         g_b->set_perspective_triangle(enabled, q0, q1, q2);
 }
+/* No HD-texture invalidate: the guest pages under these columns stay untouched. */
+void gr_clear_overflow(int x, int y, int w, int h) { g_b->fill_rect(x, y, w, h, 0); }
 void gr_fill_rect(int x, int y, int w, int h, uint16_t c)  { g_b->fill_rect(x, y, w, h, c); gpu_hd_textures_invalidate(x, y, w, h); }
 /* A copy wholly inside the wide framebuffer's overflow columns moves texture data, which lives in guest VRAM.
  * The render target holds framebuffer pixels there, so such a copy runs on guest words like an upload. */

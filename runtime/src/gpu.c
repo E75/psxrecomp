@@ -3856,6 +3856,7 @@ uint64_t g_pollhack_vblank_count = 0;  /* instrumentation: poll-fallback VBlank 
 /* ---- Initialization ---- */
 
 static void vram_ext_reset_all(void);   /* fwd: defined with vram_ext_sync */
+static void vram_ext_vblank(void);
 
 static void gpu_reset_state(int clear_vram) {
     ws_reset_scene_history();
@@ -4200,6 +4201,7 @@ void gpu_vblank_flush_present(void) {
 
 void gpu_vblank_tick(void) {
     lcf ^= 1;
+    vram_ext_vblank();
     gpu_timeline_note(GTL_VBLANK, lcf, 0);
     /* GPUSTAT.13 (interlace FIELD): on real hardware this alternates per
      * field while GP1(08h) vertical interlace is on, in antiphase with the
@@ -4599,9 +4601,16 @@ void gpu_get_display_info(GpuDisplayInfo* out) {
  * (learned here, cleared only on a GPU reset), and the gate only asks that the
  * current draw area's X span is the display's. */
 
+/* Wide display session: from the first wide draw area until the display has been
+ * narrow this many vblanks (a mode switch spans several GP1 writes). */
+#define VRAM_EXT_NARROW_VBLANKS 4
+static int s_ext_session_on;
+static int s_ext_narrow_vblanks;
+
 /* New game / GPU reset: the learned framebuffer bands are stale. */
 static void vram_ext_reset_all(void) {
     vram_ext_reset_bands();
+    s_ext_session_on = 0;
     vram_ext_set_region(0, 0, 0, 0, 0);
 }
 
@@ -4640,6 +4649,23 @@ static void vram_ext_gate_log(const GpuDisplayInfo *di, int ax0, int ay0,
             ax0, ay0, ax1, ay1, vram_ext_band_rows(NULL, NULL),
             (unsigned)h_display_x1, (unsigned)h_display_x2,
             (unsigned)hres1, (unsigned)hres2, reason[why]);
+}
+
+static void vram_ext_vblank(void) {
+    if (!s_ext_session_on) return;
+    GpuDisplayInfo di;
+    gpu_get_display_info(&di);
+    if (di.width > (uint32_t)VRAM_EXT_X0) { s_ext_narrow_vblanks = 0; return; }
+    if (++s_ext_narrow_vblanks >= VRAM_EXT_NARROW_VBLANKS) s_ext_session_on = 0;
+}
+
+/* The guest's own clears stop at x=511, so the overflow columns still hold the
+ * previous session's last picture: start each session with them black. */
+static void vram_ext_begin_session(int y0, int x1, int y1) {
+    if (s_ext_session_on || !vram_ext_driving()) return;
+    s_ext_session_on = 1;
+    s_ext_narrow_vblanks = 0;
+    gr_clear_overflow(VRAM_EXT_X0, y0, x1 - VRAM_EXT_X0 + 1, y1 - y0 + 1);
 }
 
 static void vram_ext_sync(void) {
@@ -4691,6 +4717,9 @@ static void vram_ext_sync(void) {
          * Region = every learned band PLUS the band being drawn now, so a missed
          * learn can never close the gate for the frame that is on screen. */
         vram_ext_learn_band(ay0, ay1);
+        /* The band on screen is a display buffer too, also before its first wide
+         * draw: unlearned, its overflow columns scan out the texture pages. */
+        vram_ext_learn_band((int)di.display_y, (int)di.display_y + dh - 1);
         int y0 = ay0, y1 = ay1;
         int by0, by1;
         if (vram_ext_band_rows(&by0, &by1)) {
@@ -4698,6 +4727,7 @@ static void vram_ext_sync(void) {
             if (by1 > y1) y1 = by1;
         }
         vram_ext_set_region(1, dx0, y0, dx1, y1);
+        vram_ext_begin_session(y0, dx1, y1);
     } else {
         vram_ext_set_region(0, 0, 0, 0, 0);
         if (di.width > (uint32_t)VRAM_EXT_X0) {

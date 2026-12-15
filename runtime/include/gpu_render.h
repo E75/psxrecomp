@@ -65,6 +65,8 @@ void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2);
 
 /* Primitives */
 void gr_fill_rect(int x, int y, int w, int h, uint16_t color);
+/* Black out vram_ext overflow columns; the rect must lie inside the open gate. */
+void gr_clear_overflow(int x, int y, int w, int h);
 void gr_copy_rect(int src_x, int src_y, int dst_x, int dst_y, int w, int h);
 void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2,
                            uint16_t color);
