@@ -200,6 +200,7 @@ static void depth_cue_from_ir(GTEState* gte, uint32_t instr) {
 // ---------------------------------------------------------------------------
 static int32_t s_ws_xnum = 1, s_ws_xden = 1;
 extern "C" int gpu_ws_present_native_43(void);  /* gpu.c — suppress on 4:3 frames */
+extern "C" int gpu_ws_squash_suppressed(void);  /* gpu.c — 4:3 or natively wide frame */
 extern "C" void psx_ws_note_gte_project(int nverts);  /* gpu.c — gte_game_mode stamp */
 static int s_gte_replay_sandbox = 0;
 
@@ -1146,7 +1147,7 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
     /* Horizontal factor applied to xterm below, for the exact-projection
      * shadow (pgxp_project_precise) to apply the same one. */
     int64_t x_num = 1, x_den = 1;
-    bool do_squash = (s_ws_xnum != s_ws_xden) && !gpu_ws_present_native_43();
+    bool do_squash = (s_ws_xnum != s_ws_xden) && !gpu_ws_squash_suppressed();
     const bool dome_call = ws_dome_call_matches();
     // Curved backdrops are authored to cover the original 4:3 projection.
     // In classic widescreen, leave that projection intact and let the normal

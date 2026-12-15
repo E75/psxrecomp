@@ -4509,9 +4509,11 @@ static void native_draw_end(int previous) { sw_set_faithful_authority(previous);
 static inline void precise_consumed(void) { s_pc_valid = 0; s_pq_valid = 0; s_projected_uv_valid = 0; }
 
 int gl_renderer_projective_supported(void) {
+    /* A natively wide guest frame lives in VRAM itself, without a wide mirror. */
+    const int guest_wide = gpu_ws_match_raster_width() > 0;
     if (s_rth_on && !rt_on_render_thread() && !rt_held())
-        return s_raster_ok && s_rthm_cur && !cpu_vram_authoritative();
-    return s_raster_ok && g_wide_cur && !cpu_vram_authoritative();
+        return s_raster_ok && (s_rthm_cur || guest_wide) && !cpu_vram_authoritative();
+    return s_raster_ok && (g_wide_cur || guest_wide) && !cpu_vram_authoritative();
 }
 void gl_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
     uint16_t texpage, uint16_t cx, uint16_t cy, int raw, int semi, int perspective) {
@@ -4528,8 +4530,8 @@ void gl_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
         gl_rth_acquire("projected_oversize");
     }
     PSXProjectedVertex polygon[12];
-    const double left=fmin(s_area_x1, -wide_dx())-1.0;
-    const double right=fmax(s_area_x2+1, g_wide_w-wide_dx())+1.0;
+    const double left=(g_wide_cur ? fmin(s_area_x1, -wide_dx()) : s_area_x1)-1.0;
+    const double right=(g_wide_cur ? fmax(s_area_x2+1, g_wide_w-wide_dx()) : s_area_x2+1)+1.0;
     const int n=psx_projective_clip_triangle(vertices,polygon,
         left,right,s_area_y1-1.0,s_area_y2+1.0);
     int limits[4]={(int)vertices[0].u,(int)vertices[0].v,
@@ -4731,20 +4733,23 @@ static void gnd_resolve_page(void)
 #define GND_FLAT_G 116
 #define GND_FLAT_B 60
 
-/* World extent of the plane (pitch: +-13088 x +-8432 world units, y = 0 is
- * the grass; 240 units = 1 m). The plane is deliberately larger than any
- * camera can see past the stands, so no far edge is ever on screen. */
-#define GND_HALF_X   34000.0
-#define GND_HALF_Z   28000.0
-#define GND_CELL_X    2000.0
-#define GND_CELL_Z    2000.0
-#define GND_NEAR        12.0   /* view-space z (world units) */
-
-/* Texels per world unit for the plane's uv: one page (256 texels) spans
- * ~100 m, which keeps the grain the same size as the pitch's under the same
- * camera. The pitch's own uv scale is not recoverable from the prim stream
- * (docs/WIDE_GROUND.md 3 records the fit attempt and this choice). */
-#define GND_TEX_PER_UNIT   (1.0 / 96.0)
+/* The title's own pitch mesh, read from guest RAM (docs/WIDE_GROUND.md 3):
+ * mow stripes of 962.5 world units, the goal-side stripe ending at |x| 14919;
+ * the grain repeats every 3850 units of z; one 256x128 texture holds a dark
+ * stripe (v 0..63) and a light one (v 64..127). The plane uses the same grid,
+ * so it continues the pitch without a seam, up to the horizon. */
+#define GND_STRIPE        962.5
+#define GND_STRIPE_END  14919.0
+#define GND_GRAIN        3850.0
+#define GND_STRIPE_LINES_IN  16   /* that line's number from the halfway line */
+#define GND_STRIPES_OUT      36   /* stripes per half: |x| <= 34169 */
+#define GND_GRAINS_OUT        9   /* grain repeats per side: |z| <= 34650 */
+#define GND_TOUCH_Z     10092.0   /* side edge of the pitch mesh */
+#define GND_SHADE_Z      7700.0   /* the mesh darkens from here to its edge */
+#define GND_SHADE_IN   (0x87 / 255.0)
+#define GND_SHADE_OUT  (0x5A / 255.0)
+#define GND_NEAR        12.0      /* view-space z (world units) */
+#define GND_CLIP_MARGIN 16.0      /* px kept around the frame when clipping */
 
 void gl_ground_set(int on, const int16_t rot[9], const int32_t tr[3],
                    int ofx, int ofy, int projh)
@@ -4790,7 +4795,7 @@ static void gnd_view(double wx, double wz, double *vx, double *vy, double *vz)
 static int gnd_ground_at(int sx, int sy, double *wx, double *wz)
 {
     const double s = 4096.0;
-    const int shift = (gpu_ws_match_raster_width() - 512) / 2;
+    const int shift = gpu_ws_match_raster_centre_shift();
     const double dx = (double)(sx - shift) - (double)s_gnd.ofx;
     const double dy = (double)(sy - s_area_y1) - (double)s_gnd.ofy;
     const double H = (double)s_gnd.projh;
@@ -4966,67 +4971,100 @@ static void gnd_draw_dressing(int wide)
 
 #endif
 
-typedef struct { double wx, wz, vx, vy, vz; } GndPt;
+typedef struct { double vx, vy, vz, u, v, shade; } GndPt;
 
-/* Near-plane clip on view z. Keeps the world coords of the new vertices so
- * the texture follows the clip (a cell under the camera does not tear). */
-static int gnd_clip_near(const GndPt *in, int n, GndPt *out)
+/* Keep the part of a polygon with a*vx + b*vy + c*vz >= d. Attributes are
+ * linear in world space, so they follow the cut. */
+static int gnd_clip_plane(const GndPt *in, int n, GndPt *out,
+                          double a, double b, double c, double d)
 {
     int m = 0;
     for (int i = 0; i < n; i++) {
-        const GndPt *a = &in[i], *b = &in[(i + 1) % n];
-        double da = a->vz - GND_NEAR, db = b->vz - GND_NEAR;
-        if (da >= 0.0) out[m++] = *a;
-        if ((da >= 0.0) != (db >= 0.0)) {
-            double t = da / (da - db);
-            GndPt p;
-            p.wx = a->wx + (b->wx - a->wx) * t;
-            p.wz = a->wz + (b->wz - a->wz) * t;
-            p.vx = a->vx + (b->vx - a->vx) * t;
-            p.vy = a->vy + (b->vy - a->vy) * t;
-            p.vz = GND_NEAR;
-            out[m++] = p;
+        const GndPt *p = &in[i], *q = &in[(i + 1) % n];
+        const double dp = a * p->vx + b * p->vy + c * p->vz - d;
+        const double dq = a * q->vx + b * q->vy + c * q->vz - d;
+        if (dp >= 0.0) out[m++] = *p;
+        if ((dp >= 0.0) != (dq >= 0.0)) {
+            const double t = dp / (dp - dq);
+            GndPt *r = &out[m++];
+            r->vx = p->vx + (q->vx - p->vx) * t;
+            r->vy = p->vy + (q->vy - p->vy) * t;
+            r->vz = p->vz + (q->vz - p->vz) * t;
+            r->u = p->u + (q->u - p->u) * t;
+            r->v = p->v + (q->v - p->v) * t;
+            r->shade = p->shade + (q->shade - p->shade) * t;
         }
     }
     return m;
 }
 
+/* Clip to the near plane and the frame, so no projected vertex needs a clamp
+ * (a clamped one would bend the plane). Returns the vertex count in poly. */
+static int gnd_clip_frame(GndPt poly[10], int shift, int wide)
+{
+    const double h = (double)s_gnd.projh, m = GND_CLIP_MARGIN;
+    const double cx = (double)s_gnd.ofx + shift, cy = (double)s_gnd.ofy;
+    GndPt tmp[10];
+    int n = gnd_clip_plane(poly, 4, tmp, 0.0, 0.0, 1.0, GND_NEAR);
+    n = gnd_clip_plane(tmp, n, poly, h, 0.0, cx + m, 0.0);
+    n = gnd_clip_plane(poly, n, tmp, -h, 0.0, wide + m - cx, 0.0);
+    n = gnd_clip_plane(tmp, n, poly, 0.0, h, cy + m, 0.0);
+    n = gnd_clip_plane(poly, n, tmp, 0.0, -h, 240.0 + m - cy, 0.0);
+    memcpy(poly, tmp, sizeof(GndPt) * (size_t)n);
+    return n;
+}
+
 /* One projected ground triangle, perspective-correct uv (the same q the GPU
  * carries for world prims: 1/z normalized to the largest of the three). */
-static void gnd_tri(const GndPt *p, int ia, int ib, int ic,
-                    int shift, int wide)
+static void gnd_tri(const GndPt *a, const GndPt *b, const GndPt *c, int shift)
 {
-    int xs[3], ys[3], us[3], vs[3];
-    float q[3];
-    const GndPt *v[3] = { &p[ia], &p[ib], &p[ic] };
-    double idz[3];
+    const GndPt *p[3] = { a, b, c };
+    int xs[3], ys[3], us[3], vs[3], lim[4] = { 0, 0, 255, 127 };
+    float q[3], col[9];
+    double zmin = a->vz < b->vz ? a->vz : b->vz;
+    if (c->vz < zmin) zmin = c->vz;
     for (int i = 0; i < 3; i++) {
-        double x = (double)s_gnd.ofx + v[i]->vx * (double)s_gnd.projh / v[i]->vz;
-        double y = (double)s_gnd.ofy + v[i]->vy * (double)s_gnd.projh / v[i]->vz;
-        x += shift;
-        if (x < -4096) x = -4096; else if (x > 4096) x = 4096;
-        if (y < -4096) y = -4096; else if (y > 4096) y = 4096;
-        xs[i] = (int)floor(x + 0.5);
-        ys[i] = (int)floor(y + 0.5);
-        us[i] = (int)floor(v[i]->wx * GND_TEX_PER_UNIT + 0.5);
-        vs[i] = (int)floor(v[i]->wz * GND_TEX_PER_UNIT + 0.5);
-        idz[i] = 1.0 / v[i]->vz;
+        const double s = (double)s_gnd.projh / p[i]->vz;
+        xs[i] = (int)floor((double)s_gnd.ofx + shift + p[i]->vx * s + 0.5);
+        ys[i] = (int)floor((double)s_gnd.ofy + p[i]->vy * s + 0.5);
+        us[i] = (int)floor(p[i]->u + 0.5);
+        vs[i] = (int)floor(p[i]->v + 0.5);
+        q[i] = (float)(zmin / p[i]->vz);
+        col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = (float)p[i]->shade;
     }
-    double qm = idz[0] > idz[1] ? idz[0] : idz[1];
-    if (idz[2] > qm) qm = idz[2];
-    q[0] = (float)(idz[0] / qm); q[1] = (float)(idz[1] / qm); q[2] = (float)(idz[2] / qm);
-    /* Cheap off-screen reject (the GPU clip would drop it anyway). */
-    if ((xs[0] < -8 && xs[1] < -8 && xs[2] < -8) ||
-        (xs[0] > wide + 8 && xs[1] > wide + 8 && xs[2] > wide + 8) ||
-        (ys[0] < -8 && ys[1] < -8 && ys[2] < -8) ||
-        (ys[0] > 248 && ys[1] > 248 && ys[2] > 248)) return;
-    int lim[4] = { 0, 0, 255, 255 };
-    float col[9] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
     glb_set_perspective_triangle(1, q[0], q[1], q[2]);
     gpu_textured_triangle(xs, ys, us, vs, col, s_gnd.texpage,
                           s_gnd.clut_x, s_gnd.clut_y, 0, -1, lim);
     glb_set_perspective_triangle(0, 0.0f, 0.0f, 0.0f);
     s_gnd_tris++;
+}
+
+/* One grid cell. Both of its sides lie on grid lines, so stripe and grain
+ * come from the cell centre and every corner is at a texture edge. */
+static void gnd_cell(double x0, double x1, double z0, double z1,
+                     int shift, int wide)
+{
+    const double qx[4] = { x0, x1, x1, x0 }, qz[4] = { z0, z0, z1, z1 };
+    /* The second half of the pitch is the first one turned by 180 degrees. */
+    const double side = x0 + x1 < 0.0 ? 1.0 : -1.0;
+    const double grain = floor(side * (z0 + z1) * 0.5 / GND_GRAIN) + 1.0;
+    const double stripe =
+        floor((GND_STRIPE_END - fabs(x0 + x1) * 0.5) / GND_STRIPE);
+    const double v0 = fmod(fabs(stripe), 2.0) != 0.0 ? 64.0 : 0.0;
+    GndPt poly[10];
+    for (int i = 0; i < 4; i++) {
+        double dark_x = (fabs(qx[i]) - GND_STRIPE_END) / GND_STRIPE + 1.0;
+        double dark = (fabs(qz[i]) - GND_SHADE_Z) / (GND_TOUCH_Z - GND_SHADE_Z);
+        if (dark_x > dark) dark = dark_x;
+        dark = dark < 0.0 ? 0.0 : (dark > 1.0 ? 1.0 : dark);
+        poly[i].shade = GND_SHADE_IN + (GND_SHADE_OUT - GND_SHADE_IN) * dark;
+        poly[i].u = 254.0 * (grain - side * qz[i] / GND_GRAIN);
+        poly[i].v = v0 + 63.0 * ((GND_STRIPE_END - fabs(qx[i])) / GND_STRIPE - stripe);
+        gnd_view(qx[i], qz[i], &poly[i].vx, &poly[i].vy, &poly[i].vz);
+    }
+    const int n = gnd_clip_frame(poly, shift, wide);
+    for (int i = 1; i + 1 < n; i++)
+        gnd_tri(&poly[0], &poly[i], &poly[i + 1], shift);
 }
 
 /* Tier 1: one draw-band-sized quad in the measured mean grass colour. Drawn
@@ -5042,52 +5080,46 @@ static void gnd_draw_flat(int wide)
     s_gnd_tris += 2;
 }
 
-/* Draw the layer. Called from glb_fill_rect after the frame's display clear. */
+/* Distance of stripe line i from the halfway line (line 0 is the centre). */
+static double gnd_stripe_line(int i)
+{
+    return i <= 0 ? 0.0 : GND_STRIPE_END + (i - GND_STRIPE_LINES_IN) * GND_STRIPE;
+}
+
+/* All cells of one stripe, both halves of the pitch. The touch line is an
+ * extra grid line because the mesh shading ends there. */
+static void gnd_draw_stripe(double near_x, double far_x, int shift, int wide)
+{
+    for (int g = -GND_GRAINS_OUT; g < GND_GRAINS_OUT; g++) {
+        const double z0 = g * GND_GRAIN, z1 = z0 + GND_GRAIN;
+        const double cut = z0 < 0.0 ? -GND_TOUCH_Z : GND_TOUCH_Z;
+        const int split = cut > z0 && cut < z1;
+        gnd_cell(near_x, far_x, z0, split ? cut : z1, shift, wide);
+        gnd_cell(-far_x, -near_x, z0, split ? cut : z1, shift, wide);
+        if (!split) continue;
+        gnd_cell(near_x, far_x, cut, z1, shift, wide);
+        gnd_cell(-far_x, -near_x, cut, z1, shift, wide);
+    }
+}
+
+/* Draw the layer. Called from glb_fill_rect after the frame's display clear.
+ * The whole plane is drawn, under the pitch too: a tile the guest leaves out
+ * then shows the same grass instead of the clear colour. */
 static void gnd_draw(int wide)
 {
     if (s_gnd.on <= 1 || !s_gnd.texpage) { gnd_draw_flat(wide); return; }
-    const int shift = (wide - 512) / 2;   /* the arm's symmetric reveal */
+    const int shift = gpu_ws_match_raster_centre_shift();
     /* Neutral prim state: the guest's mask test / texture window / texture
      * bank belong to the prims that follow, so save and restore them. */
-    const int smc = s_mask_check, sms = s_mask_set;
+    const int smc = s_mask_check, sms = s_mask_set, raw = s_mod_raw;
     const int tw0 = s_tw_mask_x, tw1 = s_tw_mask_y, tw2 = s_tw_off_x, tw3 = s_tw_off_y;
     const int bank = s_selected_bank_tex, live_clut = s_selected_bank_live_clut;
-    s_mask_check = 0; s_mask_set = 0;
+    s_mask_check = 0; s_mask_set = 0; s_mod_raw = 0;
     s_tw_mask_x = s_tw_mask_y = s_tw_off_x = s_tw_off_y = 0;
     s_selected_bank_tex = 0; s_selected_bank_live_clut = 0;
-    for (double wx = -GND_HALF_X; wx < GND_HALF_X; wx += GND_CELL_X) {
-        for (double wz = -GND_HALF_Z; wz < GND_HALF_Z; wz += GND_CELL_Z) {
-            /* Skip cells the guest's own pitch mesh covers completely: the
-             * plane only has to exist outside the touch/goal lines. No margin:
-             * the area behind a goal line is exactly where the void shows. */
-            if (fabs(wx) <= 13088.0 && fabs(wx + GND_CELL_X) <= 13088.0 &&
-                fabs(wz) <= 8432.0 && fabs(wz + GND_CELL_Z) <= 8432.0)
-                continue;
-            GndPt quad[4];
-            const double qx[4] = { wx, wx + GND_CELL_X, wx + GND_CELL_X, wx };
-            const double qz[4] = { wz, wz, wz + GND_CELL_Z, wz + GND_CELL_Z };
-            int behind = 0;
-            for (int i = 0; i < 4; i++) {
-                quad[i].wx = qx[i]; quad[i].wz = qz[i];
-                gnd_view(qx[i], qz[i], &quad[i].vx, &quad[i].vy, &quad[i].vz);
-                if (quad[i].vz < GND_NEAR) behind++;
-            }
-            if (behind == 4) continue;
-            GndPt poly[8];
-            int n = behind ? gnd_clip_near(quad, 4, poly) : 4;
-            if (n < 3) continue;
-            if (!behind) memcpy(poly, quad, sizeof quad), n = 4;
-            for (int i = 1; i + 1 < n; i++)
-                gnd_tri(poly, 0, i, i + 1, shift, wide);
-        }
-    }
-    /* Tier 3's stand band and the apron skip are NOT shipped: both were
-     * implemented and measured, and both damaged the frame (docs/WIDE_GROUND.md
-     * 7). Tier 3 currently draws exactly the tier-2 plane. */
-#if 0
-    gnd_draw_dressing(wide);
-#endif
-    s_mask_check = smc; s_mask_set = sms;
+    for (int i = 0; i < GND_STRIPES_OUT; i++)
+        gnd_draw_stripe(gnd_stripe_line(i), gnd_stripe_line(i + 1), shift, wide);
+    s_mask_check = smc; s_mask_set = sms; s_mod_raw = raw;
     s_tw_mask_x = tw0; s_tw_mask_y = tw1; s_tw_off_x = tw2; s_tw_off_y = tw3;
     s_selected_bank_tex = bank; s_selected_bank_live_clut = live_clut;
 }

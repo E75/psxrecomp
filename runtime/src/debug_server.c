@@ -9481,13 +9481,17 @@ static void handle_ws_nw(int id, const char *json)
     correction = gpu_ws_native_wide_projection_correction(&corrected_vertices);
     GpuWsDebug ws;
     gpu_ws_get_debug(&ws);
+    GpuWsProjectiveStats pj;
+    gpu_ws_get_projective_stats(&pj);
     send_fmt("{\"id\":%d,\"ok\":true,\"native_wide\":%d,\"mode\":%d,\"nw_extra\":%d,"
              "\"projection_correction\":%d,\"projection_vertices\":%llu,\"nclip_rescues\":%llu,"
-             "\"oversize_triangles\":%llu}",
+             "\"oversize_triangles\":%llu,\"projective_drawn\":%llu,\"projective_dropped\":%llu,"
+             "\"drop_src\":\"0x%08X\",\"drop_why\":%u}",
              id, psx_ws_get_native_wide(), ws.mode, ws.nw_extra,
              correction, (unsigned long long)corrected_vertices,
              (unsigned long long)gpu_ws_native_wide_nclip_rescues(),
-             (unsigned long long)gl_renderer_wide_triangle_recovery_count());
+             (unsigned long long)gl_renderer_wide_triangle_recovery_count(),
+             (unsigned long long)pj.drawn, (unsigned long long)pj.dropped, pj.drop_src, pj.drop_why);
 }
 
 /* Live scanline post-process toggle (A/B): `scanline on=<0|1> pct=<0..100>`.

@@ -556,9 +556,10 @@ static int ws_fmv_frame(void) {
     return s_ws_fmv_cached;
 }
 
-/* A 2D menu frame shown wide (gpu_ws_set_menu_wide). */
+/* A 2D menu frame shown wide (gpu_ws_set_menu_wide). A natively wide raster is
+ * presented at its own aspect, so nothing in it is squashed. */
 static int ws_menu_wide_frame(void) {
-    return ws_menu_wide_cfg && ws_engaged() && !ws_game_mode() && !ws_fmv_frame();
+    return ws_menu_wide_cfg && gpu_ws_match_raster_width() <= 0 && ws_engaged() && !ws_game_mode() && !ws_fmv_frame();
 }
 
 int gpu_ws_present_native_43(void) {
@@ -578,8 +579,14 @@ int gpu_ws_present_native_43(void) {
     return ws_fmv_frame();
 }
 
+/* A 4:3-presented frame is not stretched, and a natively wide raster already
+ * holds the wide view: squashing either one narrows the picture. */
+int gpu_ws_squash_suppressed(void) {
+    return gpu_ws_match_raster_width() > 0 || gpu_ws_present_native_43();
+}
+
 /* Squash applies only when configured AND the frame is being stretched. */
-static int ws_active(void) { return ws_configured() && !gpu_ws_present_native_43(); }
+static int ws_active(void) { return ws_configured() && !gpu_ws_squash_suppressed(); }
 
 /* ----- Native-wide (mode 2) ------------------------------------------------
  * Render the wider FOV into an actually wider frame instead of squashing it.
@@ -3023,8 +3030,6 @@ static void ws_expand_fullscreen_rect(int32_t *x, int32_t y, int *w, int h) {
  * the same pre-offset space (WE2002 redraws its HUD centre-relative, offset 256). */
 static GpuWsSpriteAnchorFn ws_sprite_anchor_hook;
 void gpu_ws_set_sprite_anchor_hook(GpuWsSpriteAnchorFn fn) { ws_sprite_anchor_hook = fn; }
-static GpuWsQuadShadeFn ws_quad_shade_hook;
-void gpu_ws_set_quad_shade_hook(GpuWsQuadShadeFn fn) { ws_quad_shade_hook = fn; }
 static int32_t draw_offset_x, draw_offset_y;   /* set by GP0(E5h) */
 static int32_t ws_hud_pivot(int32_t x, int32_t w) {
     int32_t X = ws_disp_x() - draw_offset_x;
@@ -3038,6 +3043,7 @@ static int32_t ws_hud_pivot(int32_t x, int32_t w) {
 /* Menu-wide frames: one pivot for every primitive keeps dense 2D layouts whole (per-run
  * auto-UI split flags and glyph runs); a primitive spanning the display is a backdrop or
  * rule and stretches. Coordinates are pre-draw-offset. Returns 1 when the frame is menu-wide. */
+static uint32_t draw_area_left, draw_area_right;   /* set by GP0(E3h/E4h) */
 static int ws_menu_squash(int32_t *vx, int n) {
     if (!ws_menu_wide_frame()) return 0;
     int32_t min_x = vx[0], max_x = vx[0];
@@ -3046,6 +3052,10 @@ static int ws_menu_squash(int32_t *vx, int n) {
         if (vx[i] > max_x) max_x = vx[i];
     }
     int32_t X = ws_disp_x() - draw_offset_x, W = ws_disp_w();
+    /* A clip wider than the display is not a frame: libgpu's ClearImage2 wipes texture memory through
+     * the whole VRAM. Moving that rectangle would blank some other texture. */
+    const int32_t clip_w = (int32_t)draw_area_right - (int32_t)draw_area_left + 1;
+    if (clip_w > W && (min_x >= X + W || max_x <= X)) return 1;
     if (min_x <= X + W / 64 && max_x >= X + W - W / 64) return 1;
     for (int i = 0; i < n; i++) vx[i] = ws_scale_about(vx[i], X + W / 2);
     return 1;
@@ -4736,6 +4746,9 @@ static void parse_vertex(uint32_t word, int32_t* x, int32_t* y) {
 extern int gte_geometry_correction_enabled(void);
 static int s_texture_correction_enabled = 0;
 static int s_native_wide_projection_correction = 0;
+/* Width the guest itself draws its match at (a native C build), 0 = stock. It
+ * owns its clip, read window and projection centre, so no register moves. */
+static int ws_guest_raster_w;
 static uint64_t s_native_wide_projection_vertices = 0;
 extern int gte_precision_load_word(uint32_t addr, uint32_t packed,
                                    int32_t *x16, int32_t *y16, uint16_t *z);
@@ -4746,6 +4759,7 @@ void gpu_pgxp_rederive_enable(void) {
     pgxp_set_enabled(s_texture_correction_enabled ||
                      gte_geometry_correction_enabled() ||
                      ws_precise_nclip_cfg ||
+                     pgxp_projection_tracking() ||
                      s_native_wide_projection_correction);
 }
 
@@ -4760,13 +4774,15 @@ int gpu_ws_native_wide_projection_correction(uint64_t *vertices) {
     return s_native_wide_projection_correction;
 }
 
-static int gpu_ws_projective_enabled(void) {
-    return pgxp_projection_tracking() && s_native_wide_projection_correction && ws_native_wide_active() &&
-        ws_nw_extra() > 0 && gr_backend() == GR_BACKEND_OPENGL &&
+int gpu_ws_projective_enabled(void) {
+    const int wide = (s_native_wide_projection_correction && ws_native_wide_active() &&
+                      ws_nw_extra() > 0) || ws_guest_raster_w > 0;
+    return wide && pgxp_projection_tracking() && gr_backend() == GR_BACKEND_OPENGL &&
         gl_renderer_projective_supported();
 }
 void psx_mod_set_native_wide_near_clip(int enabled) {
     pgxp_set_projection_tracking(enabled);
+    gpu_pgxp_rederive_enable();
 }
 
 /* The PS1 clamps each projected X independently. At a wider FOV that can
@@ -5470,12 +5486,49 @@ static void setup_textured_draw(uint32_t color24, int semi_trans, int raw_textur
  * The hardware's clamped H/Z and unsigned SZ cannot describe that polygon.
  * Use only intact GTE-derived words, clip their signed homogeneous projection,
  * and submit through the normal ordered GL passes and VRAM authority path. */
+static uint64_t s_projective_drawn;
+static uint64_t s_projective_dropped;   /* oversize face without a projection */
+static uint32_t s_projective_drop_src;  /* packet address of the last one     */
+static uint32_t s_projective_drop_why;  /* its vertices without a projection; 16 = path off */
+
+void gpu_ws_get_projective_stats(GpuWsProjectiveStats *out) {
+    *out = (GpuWsProjectiveStats){ s_projective_drawn, s_projective_dropped,
+                                   s_projective_drop_src, s_projective_drop_why };
+}
+
+/* Telemetry for a face the size limit drops although the guest frame is wide. */
+static void projective_note_drop(unsigned stride, unsigned n) {
+    uint32_t why = gpu_ws_projective_enabled() && gp0_cmd_source_addr != UINT32_MAX ? 0u : 16u;
+    int32_t x[4], y[4];
+    PGXPProjection p;
+    for (unsigned i = 0; i < n; ++i) {
+        const uint32_t word = gp0_cmd_buf[1 + stride * i];
+        parse_vertex(word, &x[i], &y[i]);
+        if (why < 16u)
+            why |= pgxp_load_projection(gp0_cmd_source_addr + 4 * (1 + stride * i), word, &p) ? 0u : 1u << i;
+    }
+    if (!psx_gpu_triangle_oversize(x, y, 0, 1, 2) &&
+        (n < 4 || !psx_gpu_triangle_oversize(x, y, 2, 1, 3))) return;
+    s_projective_dropped++;
+    s_projective_drop_src = gp0_cmd_source_addr;
+    s_projective_drop_why = why;
+}
+
+static int native_wide_projective_try(void);
 static int native_wide_projective_draw(void) {
+    const unsigned op = gp0_cmd_buf[0] >> 24;
+    if (native_wide_projective_try()) { s_projective_drawn++; return 1; }
+    if (ws_guest_raster_w > 0) projective_note_drop((op & 16u) ? 3u : 2u, (op & 8u) ? 4u : 3u);
+    return 0;
+}
+
+static int native_wide_projective_try(void) {
     if (!gpu_ws_projective_enabled() || gp0_cmd_source_addr == UINT32_MAX) return 0;
     const unsigned op=gp0_cmd_buf[0]>>24;
     const unsigned stride=(op&16u)?3u:2u, n=(op&8u)?4u:3u;
     PSXProjectedVertex vertices[4];
     int needs_clip=0;
+    int32_t min_x=INT32_MAX,max_x=INT32_MIN,min_y=INT32_MAX,max_y=INT32_MIN;
     for (unsigned i=0;i<n;++i) {
         const unsigned index=1+stride*i;
         const uint32_t word=gp0_cmd_buf[index];
@@ -5483,12 +5536,19 @@ static int native_wide_projective_draw(void) {
         if (!pgxp_load_projection(gp0_cmd_source_addr+4*index,word,&p)) return 0;
         int32_t x,y; parse_vertex(word,&x,&y);
         needs_clip |= p.z<p.near_z || x==-1024 || x==1023 || y==-1024 || y==1023;
+        if (x<min_x) min_x=x;
+        if (x>max_x) max_x=x;
+        if (y<min_y) min_y=y;
+        if (y>max_y) max_y=y;
         const uint32_t color=gp0_cmd_buf[(op&16u)?index-1:0];
         const uint32_t uv=gp0_cmd_buf[index+1];
         vertices[i]=(PSXProjectedVertex){p.x+(double)draw_offset_x*p.z,
             p.y+(double)draw_offset_y*p.z,p.z,uv&255,(uv>>8)&255,
             (color&255)/255.0,((color>>8)&255)/255.0,((color>>16)&255)/255.0};
     }
+    /* The size limit would drop a face that runs past both sides of the frame. */
+    if (ws_guest_raster_w > 0)
+        needs_clip |= max_x-min_x>1023 || max_y-min_y>511;
     if (!needs_clip) return 0;
     const uint16_t clut=gp0_cmd_buf[2]>>16;
     const uint16_t tpage=gp0_cmd_buf[2+stride]>>16;
@@ -5582,10 +5642,6 @@ static void gp0_exec_textured_quad(void) {
     uint16_t clut_y = (clut >> 6) & 0x1FF;
     uint16_t tpage_word = (uint16_t)(gp0_cmd_buf[4] >> 16);
     uint16_t tpage = tpage_word & 0x1FF;
-    /* Title colour rule (e.g. WE2002's head-block tone): the modulation colour
-     * of this exact packet, before the renderer splits it into triangles. */
-    if (ws_quad_shade_hook)
-        (void)ws_quad_shade_hook(tpage, clut, u, v, &color24);
     set_tpage_from_poly(tpage_word);   /* latches even for size-rejected polys */
     if (gpu_dbg_hide_quad(tpage_word, clut, u[0], v[0])) return;
     int rej_a = gpu_triangle_rejected(vx, vy, 0, 1, 2);
@@ -6310,19 +6366,32 @@ void gpu_ws_set_match_raster(int width) {
     }
 }
 
-int gpu_ws_match_raster_width(void) { return ws_match_raster_w; }
+void gpu_ws_set_guest_raster(int width) {
+    ws_guest_raster_w = (width > (int)WS_MATCH_STOCK_W && width <= 1024) ? width : 0;
+}
+
+int gpu_ws_match_raster_width(void) {
+    return ws_match_raster_w ? ws_match_raster_w : ws_guest_raster_w;
+}
+
+/* Distance from the guest's GTE screen centre to the wide frame's: half the
+ * reveal for the register arm, 0 when the guest projects for the wide frame. */
+int gpu_ws_match_raster_centre_shift(void) {
+    return ws_match_raster_w ? (ws_match_raster_w - (int)WS_MATCH_STOCK_W) / 2 : 0;
+}
 
 /* The natively wide frame's own aspect (see gpu.h). PS1 240-line pixels are
  * 0.625 viewport pixels wide, so a frame's display aspect is
  * (5*width):(8*height): 682x240 -> 341:192 (1.776, 16:9) and 512x240 -> 4:3.
- * Only a frame the arm actually widened qualifies; 480-line menu modes and
+ * Only a natively wide frame (armed or drawn so by the guest) qualifies; 480-line menu modes and
  * depth24 video keep the configured aspect. */
 int gpu_present_native_aspect(int *num, int *den) {
-    if (!ws_match_raster_w) return 0;
+    const int raster_w = gpu_ws_match_raster_width();
+    if (!raster_w) return 0;
     GpuDisplayInfo di;
     gpu_get_display_info(&di);
     if (di.disabled || di.depth24) return 0;
-    if ((int)di.width != ws_match_raster_w || di.height != 240u) return 0;
+    if ((int)di.width != raster_w || di.height != 240u) return 0;
     int n = (int)di.width * 5, d = (int)di.height * 8;
     int a = n, b = d;
     while (b) { int t = a % b; a = b; b = t; }

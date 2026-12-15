@@ -189,6 +189,7 @@ extern "C" void psx_game_codegen_forward_if_built(int argc, char** argv);
 #include <fstream>
 #include <iterator>
 #include <sstream>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -4967,13 +4968,23 @@ static ControllerMap controller_map = {{
 }};
 /* Per-GUID overrides from input.ini [mapping.<guid>]. Absent GUID => global. */
 static std::unordered_map<std::string, ControllerMap> controller_maps_by_guid;
+/* The global map with the [play.<profile>] keys on top, used while a title
+ * plugin reports gameplay (psx_mod_set_play_input). Empty: no profile. */
+static std::optional<ControllerMap> controller_play_map;
+static bool controller_play_active = false;
 
+/* A device's own [mapping.<guid>] wins: that player rebound the pad by hand. */
 static const ControllerMap& controller_map_for(const PlayerInput& p) {
     if (p.guid[0]) {
         auto it = controller_maps_by_guid.find(p.guid);
         if (it != controller_maps_by_guid.end()) return it->second;
     }
+    if (controller_play_active && controller_play_map) return *controller_play_map;
     return controller_map;
+}
+
+extern "C" void psx_mod_set_play_input(int playing) {
+    controller_play_active = playing != 0;
 }
 
 static std::string trim_copy(const std::string& s) {
@@ -5239,6 +5250,7 @@ static std::string default_input_ini_text(void) {
         "; dpup,dpdown,dpleft,dpright,leftx-/leftx+/lefty-/lefty+.\n"
         "; Axis capture may append +/−; both forms are accepted. PSX slots are digital.\n"
         "; Optional per-device overrides: [mapping.<sdl-guid>].\n"
+        "; [controller] play_profile = <name> puts the keys of [play.<name>] on top while playing.\n"
         "\n"
         "[controller]\n"
         "enabled = true\n"
@@ -5294,6 +5306,8 @@ static void load_input_config(const char* argv0) {
     bool controller_enabled = true;
     std::string section;
     std::string line;
+    std::string play_profile;
+    std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> play_profiles;
     ControllerMap* guid_target = nullptr;
     while (std::getline(in, line)) {
         size_t comment = line.find_first_of(";#");
@@ -5327,7 +5341,11 @@ static void load_input_config(const char* argv0) {
                 controller_device_index = std::max(0, std::atoi(value.c_str()));
             } else if (key == "deadzone") {
                 controller_deadzone = std::max(0, std::min(32767, std::atoi(value.c_str())));
+            } else if (key == "play_profile") {
+                play_profile = lower_copy(value);
             }
+        } else if (section.rfind("play.", 0) == 0) {
+            play_profiles[section.substr(5)].emplace_back(key, value);
         } else if (section == "mapping") {
             for (auto& entry : controller_map) {
                 if (key == entry.ini_name) {
@@ -5343,6 +5361,14 @@ static void load_input_config(const char* argv0) {
                 }
             }
         }
+    }
+
+    controller_play_map.reset();
+    const auto profile = play_profiles.find(play_profile);
+    if (controller_enabled && profile != play_profiles.end()) {
+        controller_play_map = controller_map;
+        for (const auto& [name, sources] : profile->second)
+            apply_sources_to_map(*controller_play_map, name.c_str(), sources.c_str());
     }
 
     if (!controller_enabled) {

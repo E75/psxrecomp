@@ -5,6 +5,7 @@
 #include "psx_memory.h"
 #include "cpu_state.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
@@ -18,6 +19,8 @@
 #include <filesystem>
 
 #include "toml.hpp"
+#define XXH_INLINE_ALL
+#include "../third_party/xxhash.h"
 
 extern "C" uint8_t* memory_get_ram_ptr(void);
 extern "C" { extern uint64_t s_frame_count; }
@@ -904,7 +907,47 @@ extern "C" void text_xlate_on_dispatch(CPUState* cpu, uint32_t target) {
     }
 }
 
+// Title text that is a texture: an upload of exactly w x h halfwords with this
+// XXH3-64 (little endian) is replaced, at any position. Registered by mods.
+struct ContentPatch { int w, h; uint64_t hash; const uint16_t* pixels; };
+static std::vector<ContentPatch> g_content_patches;
+static std::atomic<int>          g_content_patch_n{0};
+
+extern "C" void psx_mod_replace_vram_upload(int w, int h, uint64_t xxh3, const uint16_t* pixels) {
+    if (w <= 0 || h <= 0 || w > 1024 || h > 512 || !pixels) return;
+    std::lock_guard<std::mutex> lk(g_mtx);
+    for (const auto& p : g_content_patches)
+        if (p.hash == xxh3 && p.w == w && p.h == h) return;
+    g_content_patches.push_back(ContentPatch{ w, h, xxh3, pixels });
+    g_content_patch_n.store((int)g_content_patches.size(), std::memory_order_relaxed);
+}
+
+static void content_patches_apply_locked(int x, int y, int w, int h) {
+    const auto same_size = [&](const ContentPatch& p) { return p.w == w && p.h == h; };
+    if (std::none_of(g_content_patches.begin(), g_content_patches.end(), same_size)) return;
+    std::vector<uint8_t> bytes;
+    bytes.reserve((size_t)w * (size_t)h * 2);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            const uint16_t px = gr_vram_read((x + c) & 1023, (y + r) & 511);
+            bytes.push_back((uint8_t)px);
+            bytes.push_back((uint8_t)(px >> 8));
+        }
+    const uint64_t hash = XXH3_64bits(bytes.data(), bytes.size());
+    for (const auto& p : g_content_patches) {
+        if (!same_size(p) || p.hash != hash) continue;
+        for (int r = 0; r < h; ++r)
+            for (int c = 0; c < w; ++c)
+                gr_vram_write((x + c) & 1023, (y + r) & 511, p.pixels[(size_t)r * w + c]);
+        return;
+    }
+}
+
 extern "C" void text_xlate_vram_upload(int x, int y, int w, int h) {
+    if (g_content_patch_n.load(std::memory_order_relaxed) > 0) {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        content_patches_apply_locked(x, y, w, h);
+    }
     // Hot path: one relaxed load when no patches are configured / lang off.
     if (g_vram_patch_n.load(std::memory_order_relaxed) <= 0) return;
     if (!g_apply_armed.load(std::memory_order_relaxed)) return;

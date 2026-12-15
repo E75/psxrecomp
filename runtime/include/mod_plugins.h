@@ -491,6 +491,18 @@ int psx_mod_get_audio_mute(void);
 void psx_mod_press_pad_buttons(uint32_t player, uint16_t buttons);
 
 /*
+ * Tell the host whether the player is in gameplay (1) or in menus (0). While 1, controllers without a map of their own use
+ * the input.ini profile named by [controller] play_profile. Menus keep the plain [mapping], so confirm/cancel never move.
+ */
+void psx_mod_set_play_input(int playing);
+
+/*
+ * Replace a texture the title uploads to VRAM (CPU->VRAM transfer), wherever it lands: w x h halfwords whose XXH3-64 over the
+ * little-endian pixels equals `xxh3`. `pixels` (w * h halfwords, same format and CLUT) must stay valid for the session.
+ */
+void psx_mod_replace_vram_upload(int w, int h, uint64_t xxh3, const uint16_t* pixels);
+
+/*
  * Enable presentation-only frame interpolation while leaving guest VBlank,
  * game logic, timers, and audio at their stock cadence. The OpenGL presenter
  * temporally blends completed guest frames at the requested output rate on its

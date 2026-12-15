@@ -482,9 +482,9 @@ between Play and TCP availability.
 
 ## Complete command index (generated)
 
-**373 commands registered** — 360 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
+**379 commands registered** — 366 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
 
-76 of 373 have prose above; **297 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
+76 of 379 have prose above; **303 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
 
 Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this block has drifted from the code.
 
@@ -615,6 +615,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `frame_timeseries` | ✓ | ✓ | ✓ |
 | `freeze_check` | ✓ |  |  |
 | `game_options` | ✓ |  |  |
+| `gcs` | ✓ |  |  |
 | `geom_correction` | ✓ |  | ✓ |
 | `get_frame` | ✓ | ✓ | ✓ |
 | `get_quads` | ✓ |  |  |
@@ -648,6 +649,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `hle_dump` | ✓ |  | ✓ |
 | `host_launch_timings` | ✓ |  | ✓ |
 | `host_profile` | ✓ |  |  |
+| `hotpath` | ✓ |  |  |
 | `idle_skip` | ✓ |  |  |
 | `imask_trace` | ✓ |  |  |
 | `input_event` | ✓ |  | ✓ |
@@ -762,6 +764,9 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `savestate` | ✓ |  |  |
 | `savestate_status` | ✓ |  |  |
 | `scanline` | ✓ |  | ✓ |
+| `scratch_trace_dump` | ✓ |  |  |
+| `scratch_trace_reset` | ✓ |  |  |
+| `scratch_trace_stats` | ✓ |  |  |
 | `screenshot` | ✓ | ✓ | ✓ |
 | `screenshot_file` | ✓ | ✓ | ✓ |
 | `screenshot_hires` | ✓ |  | ✓ |
@@ -814,6 +819,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `video_info` | ✓ |  | ✓ |
 | `vk_frame_perf` | ✓ |  |  |
 | `vk_perf` | ✓ |  |  |
+| `vk_present_ring` | ✓ |  |  |
 | `vram_peek` | ✓ | ✓ | ✓ |
 | `vsync_query_hle` | ✓ |  |  |
 | `warm_cd_route` | ✓ |  |  |

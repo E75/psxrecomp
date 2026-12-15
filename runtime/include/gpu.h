@@ -310,6 +310,17 @@ int  gpu_ws_display_width(void);
  * guest's 240-line match mode is widened to, 0 when disarmed. A fact about the
  * frame the GPU is producing, not about any config key. */
 int  gpu_ws_match_raster_width(void);
+/* The guest draws its own frame this wide (clip, read window and OFX included);
+ * 0 = stock width. Presentation and the ground layer then follow that frame. */
+void gpu_ws_set_guest_raster(int width);
+/* Polygons with a corner behind the camera or past the GTE's range are clipped
+ * from their signed projection: OpenGL, psx_mod_set_native_wide_near_clip(1) and
+ * a natively wide frame. A title may then submit quads its own code drops. */
+int  gpu_ws_projective_enabled(void);
+/* Screen-X distance from the guest's projection centre to the wide frame's. */
+int  gpu_ws_match_raster_centre_shift(void);
+/* True when the GTE/GPU X-squash must not run on the current frame. */
+int  gpu_ws_squash_suppressed(void);
 /* The aspect the CURRENT frame has by its own pixels, when that frame is a
  * natively wide raster: 5*width : 8*height (PS1 240-line pixels are 0.625 wide,
  * so 682x240 is 341:192 = 16:9 and 512x240 is exactly 4:3). Returns 1 and the
@@ -513,17 +524,6 @@ void gpu_ws_tag_hud_prim(uint32_t prim, int anchor);
 typedef int (*GpuWsSpriteAnchorFn)(int32_t x, int32_t y, int w, int h, int u, int v,
                                    uint16_t clut, uint16_t texpage, int32_t *anchor_x);
 void gpu_ws_set_sprite_anchor_hook(GpuWsSpriteAnchorFn fn);
-/* Per-quad modulation-colour rule. The GPU calls this for every textured quad
- * with the packet's texpage/clut, its four texcoords and a pointer to the
- * 24-bit modulation colour (command bits 24-31 are not part of it). Return
- * nonzero when the colour changed. This replaces title instruction hooks that
- * rewrote a quad's colour at its store site: the rule runs on the primitive the
- * renderer actually draws, so it survives dropping the recompiler and applies
- * to the same packets. Pass NULL to remove it. Runs per textured quad; keep it
- * cheap and stateless. */
-typedef int (*GpuWsQuadShadeFn)(uint16_t tpage, uint16_t clut,
-                                const int u[4], const int v[4], uint32_t *color24);
-void gpu_ws_set_quad_shade_hook(GpuWsQuadShadeFn fn);
 /* Stretch a trusted authored background polygon about the display center in
  * the native-wide output only (GL/SW). prim+4 is the command address, including
  * for a command embedded inside a longer DMA packet. Only opaque polygons are
@@ -596,6 +596,11 @@ void gpu_ws_restore_linked_list_rank(uint32_t rank);
  * pillarboxes at the reveal margins. Runtime-only. Off by default. */
 void gpu_ws_set_nw_backdrop(int on);
 int gpu_ws_native_wide_projection_correction(uint64_t *vertices);
+typedef struct {
+    uint64_t drawn, dropped;
+    uint32_t drop_src, drop_why;
+} GpuWsProjectiveStats;
+void gpu_ws_get_projective_stats(GpuWsProjectiveStats *out);
 /* Native-wide flat-polygon backdrop stretch ([widescreen] nw_flat_backdrop):
  * stretch untextured primitives in the wide mirror without changing the
  * canonical 4:3 framebuffer. Intended for flat-colour sky/water backdrops. */
