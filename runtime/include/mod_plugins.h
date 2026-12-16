@@ -489,6 +489,15 @@ void psx_mod_set_audio_mute(int muted);
 int psx_mod_get_audio_mute(void);
 
 /*
+ * Let a mod make the sound: render fills 44100 Hz stereo frames in place of the emulated sound chip, and
+ * disc_audio receives the decoded CD-DA and XA audio (44100 Hz stereo) the chip would have mixed. Both run on the
+ * emulation thread. Pass NULL for both to give the chip its output back; cleared at every session start.
+ */
+typedef void (*PsxModAudioRender)(int16_t* stereo, int frames);
+typedef void (*PsxModDiscAudio)(const int16_t* stereo, int frames);
+void psx_mod_set_audio_renderer(PsxModAudioRender render, PsxModDiscAudio disc_audio);
+
+/*
  * Keep the given buttons pressed on a player's pad (bit n of buttons = PSX button bit n, e.g. 13 = circle) on top of the
  * resolved pad, until called again with 0. For a title screen that only needs a confirm. Offline play only; ends at every
  * session start.

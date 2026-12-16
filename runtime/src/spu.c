@@ -420,6 +420,15 @@ void spu_cd_audio_reset(void) {
     cd_underflow_frames = 0;
 }
 
+static void (*s_host_render)(int16_t* stereo, int frames);
+static void (*s_host_disc_audio)(const int16_t* stereo, int frames);
+
+void spu_set_host_renderer(void (*render)(int16_t* stereo, int frames),
+                           void (*disc_audio)(const int16_t* stereo, int frames)) {
+    s_host_render = render;
+    s_host_disc_audio = disc_audio;
+}
+
 void spu_cd_audio_push(const int16_t* stereo, int frames) {
     if (!stereo || frames <= 0) return;
 
@@ -436,6 +445,11 @@ void spu_cd_audio_push(const int16_t* stereo, int frames) {
                              cdrom_xa_stream_active(),
                              cdrom_get_delivered_lba())) {
         stereo = native_xa;
+    }
+
+    if (s_host_disc_audio) {
+        s_host_disc_audio(stereo, frames);
+        return;
     }
 
     uint32_t in_frames = (uint32_t)frames;
@@ -1002,6 +1016,12 @@ void spu_init(void) {
 
 void spu_render(int16_t* out_stereo, int frames) {
     if (!out_stereo || frames <= 0) return;
+
+    if (s_host_render) {
+        s_host_render(out_stereo, frames);
+        audio_trace_pcm(AUDIO_TAP_SPU_OUT, out_stereo, frames);
+        return;
+    }
 
     uint16_t ctrl = spu_regs[reg_index(0x1F801DAAu)];
     int enabled  = (ctrl & 0x8000u) != 0;

@@ -10,6 +10,10 @@ extern "C" {
 void spu_init(void);
 void spu_render(int16_t* out_stereo, int frames);
 
+/* Host replacement for the mixer and for the CD input ring; NULL = the emulated chip. */
+void spu_set_host_renderer(void (*render)(int16_t* stereo, int frames),
+                           void (*disc_audio)(const int16_t* stereo, int frames));
+
 typedef struct SpuDebugInfo {
     uint32_t ctrl;
     uint32_t active_mask;

@@ -1773,6 +1773,7 @@ static void reset_mod_owned_presentation(void) {
     g_mod_fast_forward = false;
     g_mod_block_load_turbo = false;
     g_mod_audio_mute = false;
+    spu_set_host_renderer(nullptr, nullptr);
     for (uint16_t& press : g_mod_pad_press) press = 0;
     g_mod_claimed_keys = 0;
     g_mod_pressed_keys = 0;
@@ -1864,6 +1865,10 @@ extern "C" void psx_mod_set_fast_forward(int enabled) {
 
 extern "C" void psx_mod_block_load_turbo(int blocked) {
     g_mod_block_load_turbo = blocked != 0;
+}
+
+extern "C" void psx_mod_set_audio_renderer(PsxModAudioRender render, PsxModDiscAudio disc_audio) {
+    spu_set_host_renderer(render, disc_audio);
 }
 
 extern "C" void psx_mod_set_audio_mute(int muted) {
