@@ -831,7 +831,10 @@ static int           s_gpu_dirty = 0;      /* CPU VRAM array may be stale    */
 /* Dirty-rect unions, native VRAM coords, inclusive bounds. */
 typedef struct { int x0, y0, x1, y1, set; } DirtyRect;
 static DirtyRect s_cpu_dirty; /* conservative GPU-written area not yet read into CPU VRAM */
-static DirtyRect s_pack_dirty;             /* hr FBO content not in raw mirror */
+/* hr FBO content not in raw mirror. The wide frame ([video] vram_extension) has
+ * its own rect: its columns from VRAM_EXT_X0 never reach the guest textures. */
+typedef struct { DirtyRect guest, wide_frame; } PackDirt;
+static PackDirt s_pack_dirty;
 /* Native-coords union of primitive bboxes since the last stencil rebuild: the
  * only area whose stencil can lag its alpha (deferred-stencil draws). Used at
  * S > 1 so a mask-check toggle rebuilds that rect, not the whole surface. */
@@ -1034,6 +1037,16 @@ static void rect_add(DirtyRect *r, int x0, int y0, int x1, int y1) {
     if (y0 < r->y0) r->y0 = y0;
     if (x1 > r->x1) r->x1 = x1;
     if (y1 > r->y1) r->y1 = y1;
+}
+static void pack_dirty_add(int x0, int y0, int x1, int y1) {
+    int fx0, fy0, fx1, fy1;
+    const int in_frame = vram_ext_region(&fx0, &fy0, &fx1, &fy1) &&
+                         x0 >= fx0 && y0 >= fy0 && x1 <= fx1 && y1 <= fy1;
+    rect_add(in_frame ? &s_pack_dirty.wide_frame : &s_pack_dirty.guest, x0, y0, x1, y1);
+}
+static void pack_dirty_clear(void) {
+    rect_clear(&s_pack_dirty.guest);
+    rect_clear(&s_pack_dirty.wide_frame);
 }
 static int rect_intersects(const DirtyRect *r, int x0, int y0, int x1, int y1) {
     if (!r->set) return 0;
@@ -2666,28 +2679,11 @@ static void pack_rect(int x0, int y0, int x1, int y1, int off) {
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
-static void pack_flush(void) {
-    if (!s_raster_ok || !s_pack_dirty.set) return;
-    /* A generated frame draws into its own surfaces: the raw mirror keeps
-     * the real VRAM (its pack dirt is restored afterwards). */
-    if (s_fg_drawing) return;
-    /* Perf attribution (like gl_ws_ablate): PSX_VRAM_EXT_PACK=0 drops the pack
-     * so the frame cost can be measured with and without it. Never a shipping
-     * mode - the raw mirror goes stale, so the next texture fetch samples old
-     * VRAM. It is a probe, and the picture is not expected to be right. */
-    {   static int on = -1;
-        if (on < 0) {
-            const char *e = getenv("PSX_VRAM_EXT_PACK");
-            on = !(e && e[0] == '0');
-        }
-        if (!on) { rect_clear(&s_pack_dirty); return; }
-    }
+static void pack_dirty_rect(const DirtyRect *dirt) {
     double pack_t0 = cw_ms();
-    hiw_flush_queue();   /* queued window draws sample the raw mirror as it is now */
-    int x = s_pack_dirty.x0, y = s_pack_dirty.y0;
-    int w = s_pack_dirty.x1 - s_pack_dirty.x0 + 1;
-    int h = s_pack_dirty.y1 - s_pack_dirty.y0 + 1;
-    rect_clear(&s_pack_dirty);
+    int x = dirt->x0, y = dirt->y0;
+    int w = dirt->x1 - dirt->x0 + 1;
+    int h = dirt->y1 - dirt->y0 + 1;
     coh_record(GL_COH_PACK, x, y, x + w - 1, y + h - 1);
 
     if (s_hd_native_authority) {
@@ -2750,13 +2746,56 @@ static void pack_flush(void) {
     vram_ext_note_pack_time(cw_ms() - pack_t0);
 }
 
+static int pack_pending(void) { return s_pack_dirty.guest.set || s_pack_dirty.wide_frame.set; }
+
+/* The part of the wide frame's dirt that lies on guest columns. */
+static DirtyRect frame_dirt_in_guest(void) {
+    DirtyRect frame = s_pack_dirty.wide_frame;
+    if (frame.x0 >= VRAM_EXT_X0) rect_clear(&frame);
+    if (frame.x1 >= VRAM_EXT_X0) frame.x1 = VRAM_EXT_X0 - 1;
+    return frame;
+}
+
+static void pack_flush(void) {
+    if (!s_raster_ok || !pack_pending()) return;
+    /* A generated frame draws into its own surfaces: the raw mirror keeps
+     * the real VRAM (its pack dirt is restored afterwards). */
+    if (s_fg_drawing) return;
+    /* Perf attribution (like gl_ws_ablate): PSX_VRAM_EXT_PACK=0 drops the pack
+     * so the frame cost can be measured with and without it. Never a shipping
+     * mode - the raw mirror goes stale, so the next texture fetch samples old
+     * VRAM. It is a probe, and the picture is not expected to be right. */
+    {   static int on = -1;
+        if (on < 0) {
+            const char *e = getenv("PSX_VRAM_EXT_PACK");
+            on = !(e && e[0] == '0');
+        }
+        if (!on) { pack_dirty_clear(); return; }
+    }
+    hiw_flush_queue();   /* queued window draws sample the raw mirror as it is now */
+    PackDirt dirt = s_pack_dirty;
+    /* The band closed since the draw: without it the extra columns have no
+     * plane to go to, and guest textures own that place. */
+    if (!vram_ext_region(NULL, NULL, NULL, NULL)) dirt.wide_frame = frame_dirt_in_guest();
+    pack_dirty_clear();
+    if (dirt.guest.set) pack_dirty_rect(&dirt.guest);
+    if (dirt.wide_frame.set) pack_dirty_rect(&dirt.wide_frame);
+}
+
+/* 1 = a texture read of this rect needs pixels the raw mirror does not have. */
+static int pack_needed_for(int x0, int y0, int x1, int y1) {
+    if (rect_intersects(&s_pack_dirty.guest, x0, y0, x1, y1)) return 1;
+    const DirtyRect frame = frame_dirt_in_guest();
+    return rect_intersects(&frame, x0, y0, x1, y1);
+}
+
 /* Make sure the raw mirror is current for a textured draw that samples the
  * given texture page / CLUT. */
 static void flush_pack_if_sampling(int tpage_x, int tpage_y, int depth,
                                    int clut_x, int clut_y) {
-    if (!s_pack_dirty.set) return;
+    if (!pack_pending()) return;
     int page_w = depth == 0 ? 64 : depth == 1 ? 128 : 256;  /* VRAM columns */
-    if (tpage_x >= 0 && rect_intersects(&s_pack_dirty, tpage_x, tpage_y,
+    if (tpage_x >= 0 && pack_needed_for(tpage_x, tpage_y,
                         tpage_x + page_w - 1, tpage_y + 255)) {
         flush_flat_batch();
         flush_tex_batch();   /* queued draws are part of s_pack_dirty — realise them before packing */
@@ -2764,7 +2803,7 @@ static void flush_pack_if_sampling(int tpage_x, int tpage_y, int depth,
     }
     if (depth <= 1) {
         int n = depth == 0 ? 16 : 256;
-        if (rect_intersects(&s_pack_dirty, clut_x, clut_y, clut_x + n - 1, clut_y)) {
+        if (pack_needed_for(clut_x, clut_y, clut_x + n - 1, clut_y)) {
             flush_flat_batch();
             flush_tex_batch();
             pack_flush();
@@ -2858,7 +2897,7 @@ static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured) {
     if (y0 < s_area_y1) y0 = s_area_y1;
     if (x1 > s_area_x2) x1 = s_area_x2;
     if (y1 > s_area_y2) y1 = s_area_y2;
-    rect_add(&s_pack_dirty, x0, y0, x1, y1);
+    pack_dirty_add(x0, y0, x1, y1);
     if (s_out_scale > 1) rect_add(&s_stencil_stale, x0, y0, x1, y1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, x0, y0, x1, y1);
     /* Dual-raster keeps CPU current via SW writes — do not mark GPU-ahead. */
@@ -4299,7 +4338,7 @@ static void fill_segment(int x, int y, int w, int h, float r, float g, float b) 
     glClearStencil(0);
     glStencilMask(0xFF);
     glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
+    pack_dirty_add(x, y, x + w - 1, y + h - 1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, x, y, x + w - 1, y + h - 1);
 }
 
@@ -4396,7 +4435,7 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
     hr_end();
     hiw_mirror_copy(sx, sy, dx, dy, w, h);   /* scratch still holds the 1x source */
 
-    rect_add(&s_pack_dirty, dx, dy, dx + w - 1, dy + h - 1);
+    pack_dirty_add(dx, dy, dx + w - 1, dy + h - 1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, dx, dy, dx + w - 1, dy + h - 1);
     if (!cpu_vram_authoritative())
         s_gpu_dirty = 1;
@@ -5620,7 +5659,7 @@ static void depth24_clear_skipped_fb(void) {
     }
     glDisable(GL_SCISSOR_TEST);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-    rect_add(&s_pack_dirty, x0, y0, x1, y1);
+    pack_dirty_add(x0, y0, x1, y1);
     if (!cpu_vram_authoritative()) {
         rect_add(&s_cpu_dirty, x0, y0, x1, y1);
         s_gpu_dirty = 1; /* The clear must reach an immediate CPU read too. */
@@ -6228,7 +6267,7 @@ static int init_gpu_raster(void) {
     glStencilMask(0xFF);
     glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-    rect_clear(&s_pack_dirty);
+    pack_dirty_clear();
     rect_clear(&s_stencil_stale);
     s_up_nrects = 0;
     up_add(0, 0, VRAM_W - 1, VRAM_H - 1);
@@ -6855,7 +6894,7 @@ int gl_renderer_fbo_peek(int x, int y, int w, int h, uint16_t *out) {
     if (x < 0 || y < 0 || w < 1 || h < 1 ||
         x + w > VRAM_W || y + h > VRAM_H) return 0;
     flush_cpu_upload();
-    rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
+    pack_dirty_add(x, y, x + w - 1, y + h - 1);
     pack_flush();
     coh_record(GL_COH_PEEK, x, y, x + w - 1, y + h - 1);
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_raw_fbo);
@@ -6896,7 +6935,7 @@ int gl_renderer_vram_diff(uint32_t *count, int bbox[4],
     /* Force a full pack: the diff must read FBO truth even where the
      * raw-mirror invariant (raw == FBO outside s_pack_dirty) is broken —
      * a broken invariant is exactly what this tool hunts. */
-    rect_add(&s_pack_dirty, 0, 0, VRAM_W - 1, VRAM_H - 1);
+    pack_dirty_add(0, 0, VRAM_W - 1, VRAM_H - 1);
     pack_flush();
     coh_record(GL_COH_DIFF, 0, 0, VRAM_W - 1, VRAM_H - 1);
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_raw_fbo);
@@ -6946,9 +6985,12 @@ void gl_renderer_diag(int *gpu_dirty, int pending[5], int pack[5]) {
         }
     }
     if (pack) {
-        pack[0] = s_pack_dirty.set;
-        pack[1] = s_pack_dirty.x0; pack[2] = s_pack_dirty.y0;
-        pack[3] = s_pack_dirty.x1; pack[4] = s_pack_dirty.y1;
+        DirtyRect all = s_pack_dirty.guest;
+        const DirtyRect *frame = &s_pack_dirty.wide_frame;
+        if (frame->set) rect_add(&all, frame->x0, frame->y0, frame->x1, frame->y1);
+        pack[0] = all.set;
+        pack[1] = all.x0; pack[2] = all.y0;
+        pack[3] = all.x1; pack[4] = all.y1;
     }
 }
 
@@ -8133,7 +8175,8 @@ static int      s_pb_x = 0, s_pb_y = 0, s_pb_w = 0, s_pb_h = 0, s_pb_scale = 0;
 static uint64_t s_pb_reused = 0;
 static uint16_t *s_pb_cpu = NULL;
 static size_t   s_pb_cpu_cap = 0;
-static DirtyRect s_pb_cpu_dirty, s_pb_pack_dirty, s_pb_up_rects[UP_RECTS_MAX];
+static DirtyRect s_pb_cpu_dirty, s_pb_up_rects[UP_RECTS_MAX];
+static PackDirt s_pb_pack_dirty;
 static int      s_pb_up_n = 0, s_pb_gpu_dirty = 0, s_pb_stencil_valid = 1;
 static uint64_t s_pb_present_dirty[PRES_ROWS];
 static int      s_pb_force_present = 0, s_pb_last_path = -1;
@@ -12265,7 +12308,8 @@ static int fg_generate(double t, int swap) {
     fg_state_capture(&real);
     const GLuint real_wide_cur = g_wide_cur;
     const int real_pc = s_pc_valid, real_pq = s_pq_valid;
-    DirtyRect pack = s_pack_dirty, sten = s_stencil_stale, cpu = s_cpu_dirty;
+    const PackDirt pack = s_pack_dirty;
+    DirtyRect sten = s_stencil_stale, cpu = s_cpu_dirty;
     const int sten_valid = s_stencil_valid, gpu_dirty = s_gpu_dirty;
     uint64_t pres_dirty[PRES_ROWS];
     memcpy(pres_dirty, s_present_dirty, sizeof pres_dirty);
