@@ -1300,27 +1300,45 @@ void sio_set_legacy_cfg(int v) {
         pad_in_config[s] = 0;
 }
 
+static void pad_apply_type_requests(void) {
+    for (int s = 0; s < PSX_MAX_PLAYERS; s++) {
+        /* A game-LOCKED analog mode (0x44 ..03) ignores the physical analog
+         * button — and our hybrid auto-flip IS that button — so a locked slot
+         * holds the pending host request instead of applying it. A device
+         * swap (into or out of NeGcon) is not that button: it replaces the
+         * locked device and applies regardless (see pad_commit_type). */
+        if (pad_type_req[s] >= 0 && !pad_in_config[s] &&
+            (!analog_mode_locked[s] ||
+             pad_type_is_device_swap(pad_analog[s], (uint8_t)pad_type_req[s]))) {
+            pad_commit_type(s, (uint8_t)pad_type_req[s]);
+            pad_type_req[s] = -1;
+        }
+    }
+}
+
+int sio_poll_port(int phys_port, uint8_t out[SIO_PORT_POLL_MAX]) {
+    const int tap = sio_multitap_active() &&
+                    (sio_dual_multitap() || phys_port == sio_multitap_port);
+    const int first = pad_logical_for_port(phys_port);
+    if (!pad_port_has_device(phys_port)) return 0;
+    if (pad_state == PAD_IDLE) pad_apply_type_requests();
+    if (!tap) {
+        pad_fill_status8(first, out);
+        return out[0] == 0x41 ? 4 : 8;
+    }
+    out[0] = 0x80;
+    out[1] = 0x5A;
+    for (int i = 0; i < 4; i++) pad_fill_status8(first + i, &out[2 + i * 8]);
+    return SIO_PORT_POLL_MAX;
+}
+
 static void pad_process_byte(uint8_t tx_byte) {
     /* Apply any pending host type change (the emulated analog button) ONLY while
      * the bus is idle and the pad is not in config mode. This guarantees the
      * reported type (0x41/0x73) is stable for the whole of any poll or config
      * handshake — a hybrid stick/d-pad flip can never desync the game's driver
      * mid-transaction. A request raised during config stays pending until exit. */
-    if (pad_state == PAD_IDLE) {
-        for (int s = 0; s < PSX_MAX_PLAYERS; s++) {
-            /* A game-LOCKED analog mode (0x44 ..03) ignores the physical analog
-             * button — and our hybrid auto-flip IS that button — so a locked slot
-             * holds the pending host request instead of applying it. A device
-             * swap (into or out of NeGcon) is not that button: it replaces the
-             * locked device and applies regardless (see pad_commit_type). */
-            if (pad_type_req[s] >= 0 && !pad_in_config[s] &&
-                (!analog_mode_locked[s] ||
-                 pad_type_is_device_swap(pad_analog[s], (uint8_t)pad_type_req[s]))) {
-                pad_commit_type(s, (uint8_t)pad_type_req[s]);
-                pad_type_req[s] = -1;
-            }
-        }
-    }
+    if (pad_state == PAD_IDLE) pad_apply_type_requests();
     switch (pad_state) {
     case PAD_IDLE:
         /* Standard address 01h selects Slot A (or the standalone pad). With a

@@ -1330,6 +1330,27 @@ int psx_interrupt_delivery_needed(const CPUState* cpu) {
     return 1;
 }
 
+static PsxHostIrqHandler s_host_irq_handler;
+
+void psx_set_host_irq_handler(PsxHostIrqHandler handler) { s_host_irq_handler = handler; }
+
+/* 1 = the host handler took the interrupt; the interrupted register state is back in place. */
+static int deliver_to_host_handler(CPUState* cpu) {
+    const CPUState saved = *cpu;
+    const int prev_in_exception = in_exception;
+    int taken;
+    if (!s_host_irq_handler) return 0;
+    in_exception = 1;
+    exception_nest_depth++;
+    cpu->cop0[COP0_SR] &= ~1u;
+    taken = s_host_irq_handler(cpu, i_stat & i_mask);
+    *cpu = saved;
+    exception_nest_depth--;
+    in_exception = prev_in_exception;
+    psx_irq_refresh_cause_ip2();
+    return taken;
+}
+
 void psx_check_interrupts(CPUState* cpu) {
     /* Frozen guest time (psx_cycle_freeze.h): no delivery, and no
      * check-boundary bookkeeping that the stock timeline would not do. */
@@ -1776,6 +1797,7 @@ irq_deliver_eval:
         };
         g_irqctx_seq++;
     }
+    if (deliver_to_host_handler(cpu)) PSX_CHECK_INTERRUPTS_RETURN();
     ls_note_exception_entry();
     /* Nested delivery: remember whether we interrupted an OUTER handler so
      * the epilogue restores in_exception to the pre-delivery value instead

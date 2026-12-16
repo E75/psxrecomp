@@ -167,6 +167,11 @@ void sio_set_pad_sticks(int slot, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry
  * a device swap that applies anyway and clears the lock, config latch and
  * motor map (a different controller in the port). */
 void sio_request_pad_type(int slot, int type);
+/* One controller poll (command 0x42) of a physical port without the serial bus, for a port whose pad
+ * driver is host code. out gets the answer from the id byte on (id, 0x5A, buttons, sticks; a
+ * multitap answers 0x80, 0x5A and four blocks of 8). Returns its length, 0 = nothing connected. */
+enum { SIO_PORT_POLL_MAX = 34 };
+int sio_poll_port(int phys_port, uint8_t out[SIO_PORT_POLL_MAX]);
 /* NeGcon analog buttons I, II and L for the next poll (0 released .. 0xFF
  * fully pressed). Host input like the sticks; ignored unless the slot reports
  * SIO_PAD_NEGCON. */

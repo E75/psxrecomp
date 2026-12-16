@@ -58,6 +58,13 @@ void psx_irq_raise(uint32_t bit, uint32_t detail);
  * allows, dispatches the exception handler. */
 void psx_check_interrupts(struct CPUState* cpu);
 
+/* Optional host interrupt handler for a port whose kernel is host code. When set, a deliverable
+ * interrupt calls it instead of the guest's exception vector. It runs with IEc clear and every
+ * CPU register is restored afterwards. `pending` is I_STAT & I_MASK; what it leaves pending is
+ * delivered again. Return 0 to let the guest vector take this interrupt. */
+typedef int (*PsxHostIrqHandler)(struct CPUState* cpu, uint32_t pending);
+void psx_set_host_irq_handler(PsxHostIrqHandler handler);
+
 /* Cheap block-edge predicate for generated/native code. Device events are
  * raised by psx_advance_cycles(); this reports whether the comparatively
  * expensive delivery/scheduler path can have an architectural effect now. */
