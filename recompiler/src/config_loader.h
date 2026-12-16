@@ -190,17 +190,8 @@ const char* pad_mode_to_string(int mode);
 struct SavesConfig {
     bool auto_create_cards = true;   // create <memcard_dir>/cardN.mcd when absent
     bool format_on_corrupt = true;   // rewrite a short/corrupt image
+    bool slot1             = true;   // keep slot 1 inserted; false for a game that stores its saves itself
     bool slot2             = true;   // keep slot 2 inserted
-    // [saves] seed_option_file: write <assets>/option_seed.bin into slot 1 on
-    // the first run, so the game's "create option file?" prompt never runs.
-    // Inert unless the game links runtime/boot_path.c and reads the key.
-    bool seed_option_file  = false;
-    // [saves] skip_card_slot_screen: answer the boot memory-card slot panel
-    // with slot 1, so a PC player never sees the card question. 1 = zero-frame
-    // (the game's own panel-exit stores before it is drawn), 2 = press CIRCLE
-    // on its first frame (fallback), 0 = raw. Accepts true/"press"/false in
-    // game.toml. A game without the matching plugin ignores it.
-    int skip_card_slot_screen = 1;
 };
 
 // [assets] -- native disc asset provider (runtime/src/asset_provider.c). Serves

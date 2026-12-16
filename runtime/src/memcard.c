@@ -172,8 +172,6 @@ void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]) {
         /* Absent keys keep the documented defaults (create + repair). */
         const int auto_create = slots ? slots[i].auto_create : 1;
         const int format_on_corrupt = slots ? slots[i].format_on_corrupt : 1;
-        if (!enabled) continue;  /* slot empty: no card inserted */
-
         if (path && path[0]) {
             snprintf(cards[i].filepath, sizeof(cards[i].filepath), "%s", path);
         } else if (dir) {
@@ -182,6 +180,7 @@ void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]) {
         } else {
             continue;  /* no path and no dir: cannot resolve a file */
         }
+        if (!enabled) continue;  /* slot empty: the path stays known, no card inserted */
 
         /* A card file may be shorter than 128 KiB (truncated copy, a crash
          * mid-write, a 0-byte placeholder). `n` is the bytes read, not a
