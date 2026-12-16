@@ -597,6 +597,13 @@ void dirty_ram_register_text_image(uint32_t phys_lo, const uint8_t *bytes,
 
 int dirty_ram_text_image_registered(void) { return text_ref_image != NULL; }
 
+/* Direct boot: what the BIOS EXE loader would leave in RAM. */
+int dirty_ram_load_text_image(void) {
+    if (!text_ref_image) return 0;
+    memcpy(ram + text_ref_lo, text_ref_image, text_ref_hi - text_ref_lo);
+    return 1;
+}
+
 static inline void text_guard_note_write(uint32_t phys, uint32_t val, int size) {
     if (!text_ref_image) return;
     if (phys < text_ref_lo || phys + (uint32_t)size > text_ref_hi) return;
@@ -1266,6 +1273,11 @@ void memory_init(const char* bios_path) {
     /* Re-latch kbless window from the newly activated psx_bios_image. */
     psx_kernel_bless_reset_for_boot();
 
+    if (!bios_path) {   /* direct boot: an empty ROM window */
+        memset(bios_rom, 0, BIOS_ROM_SIZE);
+        s_bios_checksum = 0;
+        return;
+    }
     FILE* f = fopen(bios_path, "rb");
     if (!f) {
         fprintf(stderr, "FATAL: cannot open BIOS file: %s\n", bios_path);

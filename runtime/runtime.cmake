@@ -729,6 +729,15 @@ foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
     endif()
 endforeach()
 
+# A game whose mod plugins answer the A0/B0/C0 kernel calls natively needs no
+# BIOS: the boot EXE is copied into RAM and entered (psx_bios_direct.c).
+option(PSXRECOMP_DIRECT_BOOT
+    "Link no BIOS: load the boot EXE and start it (kernel calls must be native)"
+    OFF)
+if(PSXRECOMP_DIRECT_BOOT)
+    set(PSXRECOMP_BIOS_STEMS "")
+endif()
+
 # Link a stem only if its generated sources are actually present.
 #
 # PSXRECOMP_BIOS_STEMS lists every stem this build WOULD like. SCPH1001 is in
@@ -771,6 +780,18 @@ foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
         list(APPEND _psxrt_bios_skipped "${_stem}")
     endif()
 endforeach()
+
+if(PSXRECOMP_DIRECT_BOOT)
+    list(APPEND PSXRECOMP_BIOS_GENERATED
+        ${PSXRECOMP_ROOT}/runtime/src/psx_bios_direct.c)
+    string(APPEND _psxrt_registry_externs
+        "extern const PsxBiosBackend psx_bios_direct_backend;
+")
+    string(APPEND _psxrt_registry_entries
+        "    &psx_bios_direct_backend,
+")
+    list(APPEND _psxrt_bios_linked "DIRECT")
+endif()
 
 if(_psxrt_bios_skipped)
     message(STATUS

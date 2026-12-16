@@ -90,6 +90,16 @@ const PsxBiosBackend *psx_bios_find(const char *image_id);
  * Returns 0 if backend is null. */
 int psx_bios_activate(const PsxBiosBackend *backend);
 
+/* The active backend has no ROM image: the runtime loads the boot EXE into RAM
+ * and enters it, and the game's plugins answer the kernel calls
+ * (PSXRECOMP_DIRECT_BOOT, psx_bios_direct.c). */
+int psx_bios_is_direct(void);
+
+/* PSXRECOMP_DIRECT_BOOT: answers a call of the vector 0xA0, 0xB0 or 0xC0. The function
+ * number is in $t1, the arguments are in $a0..$a3; it stores the result in $v0. */
+typedef void (*PsxHostKernel)(struct CPUState *cpu, uint32_t vector);
+void psx_set_host_kernel(PsxHostKernel kernel);
+
 /* The bundled, redistributable backend (image_bundled != 0), or null if this
  * build has none. */
 const PsxBiosBackend *psx_bios_bundled(void);

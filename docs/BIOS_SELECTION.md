@@ -24,6 +24,15 @@ fingerprint excludes the ROM for this reason; the profile's SHA-256 pin stands
 for it). Regenerate with `tools/regen_bios.sh --config bios/<stem>.toml` and
 commit the output whenever the emitter, seeds or profile change.
 
+**No BIOS at all: `PSXRECOMP_DIRECT_BOOT`.** A port whose kernel calls are
+native code can set this CMake option before including `runtime.cmake`. No BIOS
+backend is linked and no image is staged or searched for. The runtime copies the
+boot EXE into RAM and enters it with the registers of its header
+(`runtime/src/psx_bios_direct.c`). The game's plugins then own the kernel:
+`psx_set_host_kernel()` answers the vectors 0xA0/0xB0/0xC0 and
+`psx_set_host_irq_handler()` takes the interrupts. A vector call without a host
+kernel is a fatal unknown dispatch. Off by default.
+
 **Other known images: the backend is built on the player's machine.** For a
 retail image a build does not link (today SCPH-5500, SCPH-5501 and SCPH-5552),
 the release ships

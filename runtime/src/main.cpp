@@ -269,9 +269,34 @@ extern "C" void     memory_set_sr_ptr(const uint32_t *p);
 extern "C" void     psx_irq_set_cause_ptr(uint32_t *p);
 extern "C" void     psx_set_midframe_audio_pump(void (*fn)(void));
 extern "C" uint32_t memory_get_bios_checksum(void);
+extern "C" int      dirty_ram_load_text_image(void);
 extern "C" void     dirty_ram_register_text_image(uint32_t phys_lo,
                                                   const uint8_t *bytes,
                                                   uint32_t len);
+
+/* Entry registers from the boot EXE's PS-X header, for a direct boot. */
+static uint32_t s_boot_exe_pc = 0, s_boot_exe_gp = 0, s_boot_exe_sp = 0;
+
+static void remember_boot_exe_header(const uint8_t *header) {
+    auto word = [header](size_t at) {
+        return (uint32_t)header[at] | ((uint32_t)header[at + 1] << 8) |
+               ((uint32_t)header[at + 2] << 16) | ((uint32_t)header[at + 3] << 24);
+    };
+    s_boot_exe_pc = word(0x10);
+    s_boot_exe_gp = word(0x14);
+    s_boot_exe_sp = word(0x30) + word(0x34);
+}
+
+/* Enter the boot EXE the way the kernel's Exec does. */
+static bool enter_boot_exe(CPUState &cpu) {
+    if (s_boot_exe_pc == 0 || !dirty_ram_load_text_image()) return false;
+    cpu.pc = s_boot_exe_pc;
+    cpu.gpr[4]  = 1;                 /* Exec(header, argc = 1, argv = 0) */
+    cpu.gpr[28] = s_boot_exe_gp;
+    cpu.gpr[29] = cpu.gpr[30] = s_boot_exe_sp;
+    cpu.cop0[12] = 0x40000401u;      /* SR: GTE on, IM2, interrupts enabled */
+    return true;
+}
 
 /* Arm the dirty-RAM text-image guard with the boot EXE bytes. The guard is
  * load-bearing: dispatch native-safety (dirty_ram_text_native_ok) and the
@@ -295,8 +320,11 @@ static void arm_text_image_guard(const std::string &exe_path,
                 uint32_t img_len = (uint32_t)(sz - 2048);
                 uint8_t *img = (uint8_t *)std::malloc(img_len);
                 if (img) {
-                    ef.seekg(2048, std::ios::beg);
-                    if (ef.read((char *)img, img_len)) {
+                    uint8_t header[2048];
+                    ef.seekg(0, std::ios::beg);
+                    if (ef.read((char *)header, sizeof(header)) &&
+                        ef.read((char *)img, img_len)) {
+                        remember_boot_exe_header(header);
                         dirty_ram_register_text_image(phys_lo, img, img_len);
                         std::fprintf(stdout,
                             "psxrecomp: text image guard armed (0x%08X..0x%08X, local EXE)\n",
@@ -358,6 +386,7 @@ static void arm_text_image_guard(const std::string &exe_path,
                         uint32_t img_len = (uint32_t)(got - 2048);
                         uint8_t *img = (uint8_t *)std::malloc(img_len);
                         if (img) {
+                            remember_boot_exe_header(file);
                             memcpy(img, file + 2048, img_len);
                             std::free(file);
                             dirty_ram_register_text_image(phys_lo, img, img_len);
@@ -3100,6 +3129,7 @@ static std::string bios_accepted_images() {
 
 /* Identity-gate a player-chosen BIOS and activate its backend on success. */
 static bool validate_bios_for_launch(const std::filesystem::path& path) {
+    if (psx_bios_is_direct()) return true;   /* no image to check */
     uint32_t crc = 0; uint64_t size = 0;
     const PsxBiosBackend* b = bios_backend_for_file(path, &crc, &size);
     if (b) return psx_bios_activate(b) != 0;
@@ -3159,6 +3189,10 @@ static std::filesystem::path resolve_bios_for_runtime(const char* requested,
                                                       bool requested_is_explicit) {
     const bool openbios_allowed = s_openbios_allowed;
     const PsxBiosBackend* bundled = psx_bios_bundled();
+    if (bundled && bundled->image->image_size == 0u) {
+        psx_bios_activate(bundled);          /* direct boot: no file */
+        return "(none)";
+    }
     s_bios_exe_dir = exe_dir_from_argv(argv0).string();
     const bool player_bios_selectable =
         psx_bios_has_selectable() != 0 || bios_module_supported_here();
@@ -18427,7 +18461,7 @@ session_reboot:
             (unsigned)psx_bios_image.shell_entry_phys);
         std::fflush(stdout);
     }
-    memory_init(bios_path_str.c_str());
+    memory_init(psx_bios_is_direct() ? nullptr : bios_path_str.c_str());
     if (g_headless_opengl) g_video_renderer = 1;
 #ifndef PSX_HAVE_VULKAN
     /* Vulkan was not compiled in (PSX_ENABLE_VULKAN=OFF or no SDK found).
@@ -19624,9 +19658,17 @@ session_reboot:
                      psx_bios_image.image_id ? psx_bios_image.image_id : "?");
     }
 
-    /* R3000A reset state. */
-    cpu.pc = 0xBFC00000u;
-    cpu.cop0[12] = 0x00400000u; /* SR: BEV=1 (boot exception vectors) */
+    if (psx_bios_is_direct()) {
+        if (!enter_boot_exe(cpu)) {
+            std::fprintf(stderr, "psxrecomp: no boot EXE to start (game.toml exe "
+                                 "or the disc image)\n");
+            return 1;
+        }
+    } else {
+        /* R3000A reset state. */
+        cpu.pc = 0xBFC00000u;
+        cpu.cop0[12] = 0x00400000u; /* SR: BEV=1 (boot exception vectors) */
+    }
 
     /* Host hotkeys: config.ini [KeyMap] next to the exe (VolumeUp/Down).
      * Prefer exe-dir file; if missing, fall back to cwd config.ini so a

@@ -217,6 +217,7 @@ void     dirty_ram_reset_for_boot(void);
 void     overlay_watch_invalidate_after_ram_restore(void);
 void     dirty_ram_text_guard_resync_after_restore(void);
 void     dirty_ram_mark_executable_range(uint32_t phys, uint32_t len);
+int      dirty_ram_load_text_image(void);   /* copy it into RAM (direct boot) */
 void     dirty_ram_register_text_image(uint32_t phys_lo, const uint8_t *bytes,
                                        uint32_t len);
 int      dirty_ram_text_native_ok(uint32_t phys);

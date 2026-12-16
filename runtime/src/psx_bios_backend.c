@@ -148,12 +148,21 @@ int psx_bios_activate(const PsxBiosBackend *backend)
     psx_bios_kernel_body_count  = backend->kernel_body_count;
     psx_bios_kernel_patch_ranges      = backend->kernel_patch_ranges;
     psx_bios_kernel_patch_range_count = backend->kernel_patch_range_count;
+    if (backend->image->image_size == 0u) {   /* no generated BIOS sets the mode */
+        extern int g_psx_cps_mode;
+        g_psx_cps_mode = 1;
+    }
     /* Soft-return rematch can switch OPENBIOS ↔ SCPH without process exit.
      * Drop the prior image's call-HLE / boot-skip hook immediately so a
      * sticky SCPH DeliverEvent path cannot run against OpenBIOS ROM bytes
      * before session_reboot re-runs psx_bios_hle_plan + configure. */
     psx_bios_hle_configure(0, 0);
     return 1;
+}
+
+int psx_bios_is_direct(void)
+{
+    return psx_bios_active && psx_bios_active->image->image_size == 0u;
 }
 
 /* Is there any image the player could supply, i.e. a linked backend that is
