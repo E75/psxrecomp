@@ -123,6 +123,11 @@ int psx_mod_read_disc_file(const char* path, void* buffer, uint32_t capacity,
 /* Effective-disc LBA and byte size of a file (directory records patched by
  * active mods apply, so a relocated file reports its new extent). */
 int psx_mod_disc_file_extent(const char* path, uint32_t* lba, uint32_t* size);
+/* Load whole 2048-byte disc sectors into RAM at once, with no CD command and no
+ * wait: the state after a completed read of `sectors` at `lba` (capture, code
+ * invalidation and asset overrides included). Word-aligned address. Returns 0
+ * when nothing was written: sector not on the disc or span outside RAM. */
+int psx_mod_load_disc_sectors(uint32_t lba, uint32_t address, uint32_t sectors);
 /* Experimental retained-texture service (currently OpenGL only). IDs are
  * nonzero, stable game-owned identities, NOT GL names. Banks are immutable
  * 16-bit PS1 texels/indices with a caller-selected row pitch (width).

@@ -1,4 +1,5 @@
 #include "iso_reader.h"
+#include "disc_image_memory.h"
 #include "cue_sheet.h"
 #include <libchdr/cdrom.h>
 #include <libchdr/chd.h>
@@ -330,6 +331,7 @@ bool ISOReader::Open(const std::string& filename) {
         seg.sector_count = static_cast<uint32_t>(size / (seg.raw ? RAW_SECTOR_SIZE
                                                                  : SECTOR_SIZE));
         seg.start_lba    = 0;  // assigned by the layout pass below
+        seg.memory       = DiscImageMemory::Find(bin_name);
         segments_.push_back(std::move(seg));
     }
 
@@ -556,41 +558,11 @@ bool ISOReader::ReadSector(uint32_t lba, uint8_t* buffer) {
     BinSegment* seg = &segments_[(size_t)span->segment];
     const uint32_t local_lba = span->file_sector + (lba - span->disc_start);
 
-    // Clear any error flags from a previous failed read
-    seg->file.clear();
-
-    if (seg->raw) {
-        // Raw BIN format - read full sector, extract user data
-        std::streampos offset =
-            static_cast<std::streampos>(local_lba) * RAW_SECTOR_SIZE + RAW_DATA_OFFSET;
-        seg->file.seekg(offset, std::ios::beg);
-
-        if (!seg->file.good()) {
-            seg->file.clear();
-            return false;
-        }
-
-        seg->file.read(reinterpret_cast<char*>(buffer), SECTOR_SIZE);
-        std::streamsize bytes_read = seg->file.gcount();
-        bool success = (bytes_read == SECTOR_SIZE);
-        seg->file.clear();
-        return success;
-    } else {
-        // ISO format - sectors are already 2048 bytes
-        std::streampos offset = static_cast<std::streampos>(local_lba) * SECTOR_SIZE;
-        seg->file.seekg(offset, std::ios::beg);
-
-        if (!seg->file.good()) {
-            seg->file.clear();
-            return false;
-        }
-
-        seg->file.read(reinterpret_cast<char*>(buffer), SECTOR_SIZE);
-        std::streamsize bytes_read = seg->file.gcount();
-        bool success = (bytes_read == SECTOR_SIZE);
-        seg->file.clear();
-        return success;
-    }
+    // Raw BIN: the user data inside the 2352-byte sector. ISO: 2048-byte sectors.
+    const uint64_t offset = seg->raw
+        ? uint64_t(local_lba) * RAW_SECTOR_SIZE + RAW_DATA_OFFSET
+        : uint64_t(local_lba) * SECTOR_SIZE;
+    return ReadSegment(*seg, offset, buffer, SECTOR_SIZE);
 }
 
 bool ISOReader::ReadRawSector(uint32_t lba, uint8_t* buffer) {
@@ -616,19 +588,29 @@ bool ISOReader::ReadRawSector(uint32_t lba, uint8_t* buffer) {
     }
     const uint32_t local_lba = span->file_sector + (lba - span->disc_start);
 
-    seg->file.clear();
-    std::streampos offset = static_cast<std::streampos>(local_lba) * RAW_SECTOR_SIZE;
-    seg->file.seekg(offset, std::ios::beg);
-    if (!seg->file.good()) {
-        seg->file.clear();
-        return false;
-    }
+    return ReadSegment(*seg, uint64_t(local_lba) * RAW_SECTOR_SIZE, buffer, RAW_SECTOR_SIZE);
+}
 
-    seg->file.read(reinterpret_cast<char*>(buffer), RAW_SECTOR_SIZE);
-    std::streamsize bytes_read = seg->file.gcount();
-    bool success = (bytes_read == RAW_SECTOR_SIZE);
-    seg->file.clear();
+bool ISOReader::ReadSegment(BinSegment& seg, uint64_t offset, uint8_t* buffer, size_t bytes) {
+    if (seg.memory && seg.memory->Read(offset, buffer, bytes)) return true;
+
+    seg.file.clear();  // error flags of a previous failed read
+    seg.file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    seg.file.read(reinterpret_cast<char*>(buffer), static_cast<std::streamsize>(bytes));
+    const bool success = seg.file.gcount() == static_cast<std::streamsize>(bytes);
+    seg.file.clear();
     return success;
+}
+
+bool ISOReader::HoldInMemory() {
+    bool all = !segments_.empty();
+    for (BinSegment& seg : segments_) {
+        const uint64_t bytes =
+            uint64_t(seg.sector_count) * (seg.raw ? RAW_SECTOR_SIZE : SECTOR_SIZE);
+        seg.memory = DiscImageMemory::Load(seg.path, bytes);
+        all = all && seg.memory;
+    }
+    return all;
 }
 
 bool ISOReader::IsOpen() const {

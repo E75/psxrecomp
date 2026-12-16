@@ -215,6 +215,9 @@ struct AssetsConfig {
     std::string           disc_dir_configured;
     bool                  preload = true;
     int                   preload_max_mib = 400;
+    // Hold the whole mounted image in RAM (loaded in the background): no drive
+    // access after that. Costs the size of the image files.
+    bool                  disc_in_memory = false;
     // Path prefixes never held in RAM (the .RA/.DA streams stay on the ISO).
     std::vector<std::string> preload_exclude;
     // Patched guest asset images (docs/ASSET_OVERRIDE.md). Empty => the

@@ -5,6 +5,7 @@
  */
 
 #include "iso_reader.h"
+#include "disc_image_memory.h"
 #include "mod_runtime.h"
 #include "audio_native.h"
 #include <cctype>
@@ -156,9 +157,26 @@ void iso_warm_file_cache(const std::string& image) {
     }).detach();
 }
 
+/* [assets] disc_in_memory: hold the mounted image in RAM instead of only warming
+ * the OS file cache, so no read after the load ever touches the drive. */
+bool g_disc_in_memory = false;
+
 } /* namespace */
 
 extern "C" {
+
+void iso_set_disc_in_memory(int on) { g_disc_in_memory = on != 0; }
+
+/* out: total bytes, loaded bytes, reads from memory, reads from the file, file
+ * reads after the load was complete. */
+void iso_disc_memory_stats(uint64_t out[5]) {
+    const PS1::DiscImageMemoryStats s = PS1::DiscImageMemory::Stats();
+    out[0] = s.total_bytes;
+    out[1] = s.loaded_bytes;
+    out[2] = s.memory_reads;
+    out[3] = s.file_reads;
+    out[4] = s.file_reads_loaded;
+}
 
 void* iso_open(const char* path) {
     auto* reader = new PS1::ISOReader();
@@ -166,7 +184,8 @@ void* iso_open(const char* path) {
         delete reader;
         return nullptr;
     }
-    iso_warm_file_cache(reader->GetBinPath());
+    if (!g_disc_in_memory || !reader->HoldInMemory())
+        iso_warm_file_cache(reader->GetBinPath());
     return reader;
 }
 

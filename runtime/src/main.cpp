@@ -15948,6 +15948,7 @@ int main(int argc, char** argv) {
     std::string assets_disc_dir;
     bool        assets_preload         = true;
     int         assets_preload_max_mib = 400;
+    bool        assets_disc_in_memory  = false;
     std::vector<std::string> assets_preload_exclude;
     /* [assets] patched guest images (docs/ASSET_OVERRIDE.md). */
     std::string assets_override_dir;
@@ -16137,6 +16138,7 @@ int main(int argc, char** argv) {
                 gc.runtime.assets.disc_dir.string().c_str(), "config");
             assets_preload          = gc.runtime.assets.preload;
             assets_preload_max_mib  = gc.runtime.assets.preload_max_mib;
+            assets_disc_in_memory   = gc.runtime.assets.disc_in_memory;
             assets_preload_exclude  = gc.runtime.assets.preload_exclude;
             assets_override_dir     = resolve_path_key(
                 "assets.override_dir",
@@ -18813,6 +18815,7 @@ session_reboot:
             }
         }
     }
+    iso_set_disc_in_memory(assets_disc_in_memory ? 1 : 0);
     cdrom_init(disc_path_str.empty() ? NULL : disc_path_str.c_str());
 
     /* A disc was requested but nothing mounted. cdrom_init() is non-fatal here

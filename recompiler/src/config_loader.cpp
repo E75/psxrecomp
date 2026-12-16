@@ -421,6 +421,8 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
             }
             rt.assets.preload_max_mib = static_cast<int>(n);
         }
+        if (av.contains("disc_in_memory"))
+            rt.assets.disc_in_memory = toml::find<bool>(av, "disc_in_memory");
         if (av.contains("preload_exclude")) {
             for (const auto& e :
                  toml::find<std::vector<std::string>>(av, "preload_exclude"))

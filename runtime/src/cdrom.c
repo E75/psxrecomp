@@ -1442,6 +1442,22 @@ static int maybe_deliver_xa_audio(const uint8_t* raw_data, int lba,
     return 1;
 }
 
+/* Copy whole 2048-byte user sectors of the effective disc (asset tree, overrides
+ * and sector mods applied) to host memory, without the drive: no command, no
+ * timing, no guest state. */
+int cdrom_copy_user_sectors(uint32_t lba, uint32_t count, uint8_t *out) {
+    if (!iso_handle || !out || !count) return 0;
+    for (uint32_t i = 0; i < count; i++, out += SECTOR_SIZE) {
+        uint8_t raw[RAW_SECTOR_SIZE];
+        if (asset_provider_read_sector(lba + i, out)) continue;
+        if (iso_read_raw_sector(iso_handle, lba + i, raw, RAW_SECTOR_SIZE))
+            memcpy(out, raw + RAW_USER_DATA_OFFSET, SECTOR_SIZE);
+        else if (!iso_read_sector(iso_handle, lba + i, out, SECTOR_SIZE))
+            return 0;
+    }
+    return 1;
+}
+
 static int read_sector_at(int min, int sec, int sect) {
     int lba = msf_to_lba(min, sec, sect);
     uint8_t user_data[SECTOR_SIZE];

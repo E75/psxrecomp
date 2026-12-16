@@ -61,6 +61,8 @@ struct CDTrack {
                          // PREGAP if any, else INDEX 00, else INDEX 01
 };
 
+class DiscImageMemory;
+
 /**
  * One BINARY file backing a contiguous run of disc sectors. Single-file
  * images have exactly one segment; redump-style dumps have one per track
@@ -70,6 +72,7 @@ struct CDTrack {
 struct BinSegment {
     std::string   path;          // resolved on-disk path
     std::ifstream file;          // opened for the reader's lifetime
+    std::shared_ptr<DiscImageMemory> memory;  // the file in RAM, when loaded
     uint32_t      start_lba;     // disc sector of this file's first stored sector
     uint32_t      sector_count;  // sectors stored in this file
     bool          raw;           // 2352-byte raw sectors (BIN) vs 2048 (ISO)
@@ -153,6 +156,13 @@ public:
      * Get the resolved path to the BIN file (set after Open())
      */
     std::string GetBinPath() const;
+
+    /**
+     * Hold every file of this image in memory (disc_image_memory.h).
+     * Starts background loads and returns at once. False: no raw files (CHD)
+     * or not enough memory; reads then keep using the files.
+     */
+    bool HoldInMemory();
 
     /**
      * Get number of addressable sectors in the mounted image.
@@ -241,6 +251,9 @@ private:
      * @return span pointer, or nullptr when lba is past the disc end
      */
     const BinSpan* SpanForLBA(uint32_t lba) const;
+
+    /** Helper: bytes of one segment, from memory when present, else its file. */
+    static bool ReadSegment(BinSegment& seg, uint64_t offset, uint8_t* buffer, size_t bytes);
 
     bool LoadSBICompanion(const std::string& image_path);
 

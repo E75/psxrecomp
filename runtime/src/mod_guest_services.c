@@ -2,6 +2,8 @@
  * one shared implementation of an effect several titles' adapters need; see
  * the header for the contract. */
 #include "mod_plugins.h"
+#include "asset_provider.h"
+#include "cdrom.h"
 #include "cpu_state.h"
 #include "dma.h"
 #include "gpu.h"
@@ -478,6 +480,18 @@ uint32_t psx_mod_call_guest_uncharged(struct CPUState* cpu, uint32_t function,
 int psx_mod_dma_write_ram(uint32_t address, const void* data, uint32_t bytes,
                           int lba) {
     return dma_host_cdrom_write(address, (const uint8_t*)data, bytes, lba);
+}
+
+int psx_mod_load_disc_sectors(uint32_t lba, uint32_t address, uint32_t sectors) {
+    enum { kSector = 2048 };
+    if (!sectors || sectors > PSX_MAIN_RAM_RETAIL_BYTES / kSector) return 0;
+    const uint32_t bytes = sectors * kSector;
+    uint8_t* data = malloc(bytes);
+    const int ok = data && cdrom_copy_user_sectors(lba, sectors, data) &&
+                   dma_host_cdrom_write(address, data, bytes, (int)lba);
+    free(data);
+    if (ok) asset_provider_note_read_complete(lba + sectors - 1u);
+    return ok;
 }
 
 static int ram_span(uint32_t address, uint32_t bytes) {

@@ -9,6 +9,12 @@ extern "C" {
 
 void cdrom_init(const char* cue_path);
 
+/* Whole 2048-byte user sectors of the effective disc, without the drive. */
+int cdrom_copy_user_sectors(uint32_t lba, uint32_t count, uint8_t *out);
+
+/* Hold the next mounted image in RAM (call before cdrom_init). */
+void iso_set_disc_in_memory(int on);
+
 /* Did cdrom_init() actually mount an image? 0 = the drive is empty.
  *
  * cdrom_init() is deliberately non-fatal when iso_open() fails (a BIOS-only

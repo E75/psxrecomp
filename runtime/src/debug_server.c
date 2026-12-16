@@ -14447,6 +14447,20 @@ static void handle_asset_provider_stats(int id, const char *json)
                  ? (double)st.hits / (double)(st.hits + st.misses) : 0.0);
 }
 
+/* disc_memory_stats: the mounted image in RAM ([assets] disc_in_memory).
+ * file_reads_after_load must stay 0: every sector then comes from memory. */
+static void handle_disc_memory_stats(int id, const char *json)
+{
+    extern void iso_disc_memory_stats(uint64_t out[5]);
+    uint64_t s[5];
+    (void)json;
+    iso_disc_memory_stats(s);
+    send_fmt("{\"id\":%d,\"ok\":true,\"total_bytes\":%llu,\"loaded_bytes\":%llu,"
+             "\"memory_reads\":%llu,\"file_reads\":%llu,\"file_reads_after_load\":%llu}\n",
+             id, (unsigned long long)s[0], (unsigned long long)s[1],
+             (unsigned long long)s[2], (unsigned long long)s[3], (unsigned long long)s[4]);
+}
+
 /* asset_override_stats: patched guest images from [assets] override_dir
  * (docs/ASSET_OVERRIDE.md). `applied` counts entries whose head sectors and
  * tail bytes are in guest RAM; `skipped` counts entries refused at load
@@ -16662,6 +16676,7 @@ static const CmdEntry s_commands[] = {
     { "cd_overwrite",         handle_cd_overwrite },
     { "cdrom_bursts",         handle_cdrom_bursts },
     { "asset_provider_stats", handle_asset_provider_stats },
+    { "disc_memory_stats", handle_disc_memory_stats },
     { "asset_override_stats", handle_asset_override_stats },
     { "resolved_paths",    handle_resolved_paths },
     { "cdrom_timing",         handle_cdrom_timing },
