@@ -41,6 +41,8 @@ def main():
              ('rp',fw/'runtime/src/render_pass_plan.c')]
     if (fw/'runtime/src/psx_openxr.c').exists():
         sources.append(('xr',fw/'runtime/src/psx_openxr.c'))
+    if (fw/'runtime/src/vram_ext.c').exists():
+        sources.append(('vx',fw/'runtime/src/vram_ext.c'))
     if (fw/'runtime/src/render_thread.c').exists():
         sources.append(('rth',fw/'runtime/src/render_thread.c'))
     if (fw/'runtime/src/present_thread.c').exists():

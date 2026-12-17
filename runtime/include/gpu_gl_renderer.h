@@ -29,6 +29,10 @@ int gl_renderer_texture_banks_supported(void);
 /* HD texture presentation uses an independent native SW VRAM authority.
  * Both entry points drain pending draws before changing or deleting textures. */
 void gl_renderer_set_hd_texture_mode(int enabled);
+/* Set before the pack opens: HD textures are looked up while the GPU keeps rasterizing, without a CPU copy of every
+ * primitive. For a game that only samples uploaded or copied pages; a drawn page sampled as a texture then holds
+ * HD pixels. */
+void gl_renderer_set_hd_gpu_raster(int allowed);
 void gl_renderer_clear_hd_texture_cache(void);
 
 /* Set the GL swap interval / vsync mode (1=vsync, 0=immediate, -1=adaptive).

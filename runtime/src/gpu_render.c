@@ -12,6 +12,7 @@
 
 #include "gpu_render.h"
 #include "gpu_sw_renderer.h"
+#include "gpu_gl_renderer.h"
 #include "gpu_hd_textures.h"
 #include "gpu_uv.h"
 #include "vram_ext.h"
@@ -70,7 +71,7 @@ static const GpuRenderBackend *g_b         = &SW_BACKEND;
 static GrBackend               g_effective = GR_BACKEND_SOFTWARE;
 static int g_hd_offset_x, g_hd_offset_y;
 static uint32_t g_hd_texture_window;
-static int g_hd_semi, g_hd_perspective;
+static int g_hd_semi, g_hd_perspective, g_hd_gpu_raster;
 static int g_mask_set, g_mask_check;
 static void hd_observe_triangle(int x0,int y0,int u0,int v0,int x1,int y1,int u1,int v1,
     int x2,int y2,int u2,int v2,uint16_t cx,uint16_t cy,uint16_t tp) {
@@ -194,12 +195,19 @@ static void backend_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
     else
         g_b->copy_rect(sx, sy, dx, dy, w, h);
 }
+void gr_set_hd_gpu_raster(int allowed) {
+    g_hd_gpu_raster = allowed != 0;
+    gl_renderer_set_hd_gpu_raster(allowed);
+}
 void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
     if (!gpu_hd_textures_active()) { backend_copy_rect(sx, sy, dx, dy, w, h); return; }
-    if (g_effective == GR_BACKEND_VULKAN) g_b->vram_read(0,0);
+    const int vulkan = g_effective == GR_BACKEND_VULKAN;
+    if (vulkan && !g_hd_gpu_raster) g_b->vram_read(0,0);
     gpu_hd_textures_begin_copy(sx,sy,dx,dy,w,h);
     backend_copy_rect(sx, sy, dx, dy, w, h);
-    if (g_effective == GR_BACKEND_VULKAN) g_b->vram_read(0,0);
+    /* Reading back waits for the GPU; uploaded pages are in CPU VRAM already, so moving them there is enough. */
+    if (vulkan && g_hd_gpu_raster) sw_copy_rect(sx, sy, dx, dy, w, h);
+    else if (vulkan) g_b->vram_read(0,0);
     gpu_hd_textures_end_copy();
 }
 void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {

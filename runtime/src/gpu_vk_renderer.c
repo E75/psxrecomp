@@ -765,8 +765,8 @@ static float          s_tb_fog = -1.0f;   /* open batch fog proxy (see s_geo_fog
  * (gpu_hd_textures_acquire_draw -> hd_texture_pack_match), so nothing is
  * decoded or re-uploaded per draw; a prim without an override keeps the raw
  * VRAM path bit-for-bit. */
-#define VK_HD_CACHE_MAX 64
-#define VK_HD_CACHE_BUDGET (96u * 1024u * 1024u)
+#define VK_HD_CACHE_MAX 256
+#define VK_HD_CACHE_BUDGET (256u * 1024u * 1024u)
 typedef struct {
     VkImage         img;
     VkDeviceMemory  mem;
@@ -4432,7 +4432,7 @@ static VkDescriptorSet hd_texture(const GpuHdTextureImage *image, int *mode,
     if (!slot) {
         if (!victim) return VK_NULL_HANDLE;
         /* Freeing an image whose descriptor set may still be referenced by a
-         * submitted draw needs a full drain; evictions are rare (64 entries). */
+         * submitted draw needs a full drain; evictions are rare (VK_HD_CACHE_MAX). */
         flush_tex_batch();
         gpu_sync();
         hd_texture_destroy(victim);

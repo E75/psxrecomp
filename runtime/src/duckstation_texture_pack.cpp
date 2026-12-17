@@ -173,6 +173,7 @@ struct MatchCache {
     HdTextureDrawQuery query;
     int st, status;
     std::vector<DuckTextureMatch> results;
+    uint64_t stamp;
 };
 struct Image { std::vector<uint8_t> rgba; uint32_t w = 0, h = 0; };
 struct Lease { std::shared_ptr<Image> image; };
@@ -355,6 +356,7 @@ struct DuckTexturePack {
     size_t queued_dumps = 0;
     size_t snapshot_budget = kMaxSnapshots, rect_cache_limit = kMaxRectCache;
     uint64_t revision = 1;
+    uint64_t match_stamps = 0, last_match_stamp = 0;
     std::string lifecycle_error;
     size_t ignored = 0, ambiguous = 0;
     bool geometry_limit_reported = false, dump_limit_reported = false;
@@ -976,6 +978,7 @@ int duck_texture_pack_match_draw(DuckTexturePack* p, const HdTextureDrawQuery* q
 int duck_texture_pack_match_parts(DuckTexturePack* p, const HdTextureDrawQuery* q, int st,
                                    DuckTextureMatch* output, size_t capacity, size_t* out_count) {
     if (out_count) *out_count = 0;
+    if (p) p->last_match_stamp = 0;
     if (!p || !q || !out_count || (!output && capacity)) return HD_TEXTURE_LOOKUP_ERROR;
     Rect wanted{}; if (!query_rect(q, wanted)) return HD_TEXTURE_LOOKUP_NONE;
     try {
@@ -985,7 +988,8 @@ int duck_texture_pack_match_parts(DuckTexturePack* p, const HdTextureDrawQuery* 
                 a.depth == q->depth && a.clut_x == q->clut_x && a.clut_y == q->clut_y &&
                 a.u_first == q->u_first && a.u_last == q->u_last && a.v_first == q->v_first && a.v_last == q->v_last) {
                 if (c.results.size() > capacity) return HD_TEXTURE_LOOKUP_ERROR;
-                std::copy(c.results.begin(),c.results.end(),output); *out_count = c.results.size(); return c.status;
+                std::copy(c.results.begin(),c.results.end(),output); *out_count = c.results.size();
+                p->last_match_stamp = c.stamp; return c.status;
             }
         }
         const unsigned ppw = expansion(q->depth);
@@ -1071,12 +1075,14 @@ int duck_texture_pack_match_parts(DuckTexturePack* p, const HdTextureDrawQuery* 
             return a.clip_u < b.clip_u;
         });
         if (p->match_cache.size() >= 256) p->match_cache.erase(p->match_cache.begin());
-        p->match_cache.push_back({*q,st != 0,status,parts});
+        p->match_cache.push_back({*q,st != 0,status,parts,++p->match_stamps});
+        p->last_match_stamp = p->match_stamps;
         if (parts.size() > capacity) return HD_TEXTURE_LOOKUP_ERROR;
         std::copy(parts.begin(),parts.end(),output); *out_count = parts.size();
         return status;
     } catch (...) { return HD_TEXTURE_LOOKUP_ERROR; }
 }
+uint64_t duck_texture_pack_match_stamp(const DuckTexturePack* p) { return p ? p->last_match_stamp : 0; }
 void duck_texture_pack_set_decode_budget(DuckTexturePack* p, size_t bytes) {
     if (!p) return;
     std::lock_guard<std::mutex> lock(p->worker.mutex);

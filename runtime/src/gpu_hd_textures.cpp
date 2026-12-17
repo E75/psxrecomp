@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -18,14 +19,17 @@
 
 namespace {
 constexpr size_t kVramWords = 1024u * 512u;
-constexpr size_t kCompositionBudget = 64u * 1024u * 1024u;
-constexpr size_t kCompositionCount = 16;
+constexpr size_t kCompositionBudget = 160u * 1024u * 1024u;
+constexpr size_t kCompositionCount = 128;
+/* Composing stops for this frame-sized window after this much work; the draws that wait show the native picture. */
+constexpr std::chrono::microseconds kComposeWindow{16000}, kComposeWork{3000};
 constexpr uint32_t kCompositionDimension = 8192;
 constexpr size_t kMaxParts = 64;
 struct Composition {
     std::vector<uint64_t> signature;
     std::vector<uint8_t> rgba;
-    uint32_t width = 0, height = 0;
+    uint32_t width = 0, height = 0, source_width = 0, source_height = 0;
+    int origin_u = 0, origin_v = 0;
     uint64_t cache_key = 0, last_use = 0;
 };
 struct Session {
@@ -39,6 +43,11 @@ struct Session {
     std::vector<std::shared_ptr<Composition>> compositions;
     size_t composition_bytes = 0;
     uint64_t composition_clock = 0;
+    /* Which composition an unchanged page gave last, so that its hash is not taken for every draw. */
+    struct PageComposition { uint64_t stamp; bool whole_page; std::shared_ptr<Composition> composition; };
+    std::deque<PageComposition> page_compositions;
+    std::chrono::steady_clock::time_point compose_window{};
+    std::chrono::steady_clock::duration compose_work{};
     std::string dump_error;
     std::deque<std::string> diagnostics;
     GpuHdTextureDiag diag{};
@@ -152,6 +161,63 @@ void native_pixel(const HdTextureDrawQuery& query, const std::array<uint16_t,256
     output[2] = static_cast<uint8_t>((((word >> 10) & 31u) * 255u + 15u) / 31u);
     output[3] = !word ? 0 : (word & 0x8000u) ? 128 : 255;
 }
+/* Nearest enlargement of the native pixels of query to width x height. */
+void fill_native(const HdTextureDrawQuery& query, const std::array<uint16_t,256>& palette,
+                 uint32_t width, uint32_t height, uint8_t* rgba) {
+    const uint32_t native_width = query.u_last - query.u_first + 1, native_height = query.v_last - query.v_first + 1;
+    const size_t stride = static_cast<size_t>(width) * 4;
+    uint32_t drawn_row = UINT32_MAX;
+    for (uint32_t y = 0; y < height; ++y) {
+        uint8_t* row = rgba + y * stride;
+        const uint32_t native_row = static_cast<uint32_t>((static_cast<uint64_t>(y) * 2 + 1) * native_height / (height * 2u));
+        if (native_row == drawn_row) { std::memcpy(row, row - stride, stride); continue; }
+        drawn_row = native_row;
+        uint32_t drawn_column = UINT32_MAX;
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t column = static_cast<uint32_t>((static_cast<uint64_t>(x) * 2 + 1) * native_width / (width * 2u));
+            if (column == drawn_column) std::memcpy(row + x * 4, row + x * 4 - 4, 4);
+            else native_pixel(query, palette, query.u_first + column, query.v_first + native_row, row + x * 4);
+            drawn_column = column;
+        }
+    }
+}
+/* Draws one replacement over its part of the composition. */
+void fill_replacement(const HdTextureDrawQuery& query, const DuckTextureMatch& match, const DuckTexturePixels& image,
+                      bool linear, uint32_t width, uint32_t height, uint8_t* rgba) {
+    const uint32_t native_width = query.u_last - query.u_first + 1, native_height = query.v_last - query.v_first + 1;
+    const double to_x = static_cast<double>(width) / native_width, to_y = static_cast<double>(height) / native_height;
+    const int x0 = std::clamp(static_cast<int>(std::floor((match.clip_u - query.u_first) * to_x)), 0, static_cast<int>(width));
+    const int y0 = std::clamp(static_cast<int>(std::floor((match.clip_v - query.v_first) * to_y)), 0, static_cast<int>(height));
+    const int x1 = std::clamp(static_cast<int>(std::ceil((match.clip_u + match.clip_width - query.u_first) * to_x)), 0, static_cast<int>(width));
+    const int y1 = std::clamp(static_cast<int>(std::ceil((match.clip_v + match.clip_height - query.v_first) * to_y)), 0, static_cast<int>(height));
+    const bool semi = match.key.semitransparent != 0;
+    /* Equal whole scales put every sample on a texel centre, where filtering changes nothing. */
+    const uint32_t scale_x = width / native_width, scale_y = height / native_height;
+    const bool exact = width == scale_x * native_width && height == scale_y * native_height &&
+        image.width == scale_x * match.source_width && image.height == scale_y * match.source_height;
+    if (exact) {
+        const int shift_x = (query.u_first - match.origin_u) * static_cast<int>(scale_x);
+        const int shift_y = (query.v_first - match.origin_v) * static_cast<int>(scale_y);
+        for (int y = y0; y < y1; ++y) {
+            const uint8_t* source = image.rgba + static_cast<size_t>(y + shift_y) * image.stride + static_cast<size_t>(x0 + shift_x) * 4;
+            uint8_t* output = rgba + (static_cast<size_t>(y) * width + x0) * 4;
+            for (int x = x0; x < x1; ++x, source += 4, output += 4) {
+                const uint8_t alpha = replacement_class(source, semi);
+                if (alpha) std::memcpy(output, source, 4); else std::memset(output, 0, 4);
+                output[3] = alpha;
+            }
+        }
+        return;
+    }
+    for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+        const double u = query.u_first + (x + 0.5) / to_x;
+        const double v = query.v_first + (y + 0.5) / to_y;
+        if (u < match.clip_u || u >= match.clip_u + match.clip_width ||
+            v < match.clip_v || v >= match.clip_v + match.clip_height) continue;
+        replacement_pixel(image, semi, linear, (u - match.origin_u) * image.width / match.source_width,
+            (v - match.origin_v) * image.height / match.source_height, rgba + (static_cast<size_t>(y) * width + x) * 4);
+    }
+}
 std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     const std::array<DuckTextureMatch,kMaxParts>& matches, const DecodedParts& decoded, size_t count) {
     const unsigned per_word = 4u >> query.depth;
@@ -192,6 +258,9 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     const uint32_t width = static_cast<uint32_t>(wanted_width), height = static_cast<uint32_t>(wanted_height);
     const size_t bytes = static_cast<size_t>(width) * height * 4u;
     if (bytes > kCompositionBudget) return {};
+    const auto start = std::chrono::steady_clock::now();
+    if (start - session->compose_window > kComposeWindow) { session->compose_window = start; session->compose_work = {}; }
+    if (session->compose_work > kComposeWork) return {};
     while (!session->compositions.empty() && (session->compositions.size() >= kCompositionCount ||
            session->composition_bytes + bytes > kCompositionBudget)) {
         auto oldest = std::min_element(session->compositions.begin(), session->compositions.end(),
@@ -200,33 +269,92 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     }
     auto result = std::make_shared<Composition>();
     result->signature = std::move(signature); result->width = width; result->height = height;
+    result->source_width = native_width; result->source_height = native_height;
+    result->origin_u = query.u_first; result->origin_v = query.v_first;
     result->rgba.resize(bytes);
-    for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x)
-        native_pixel(query, palette, query.u_first + (static_cast<uint64_t>(x) * 2 + 1) * native_width / (width * 2u),
-            query.v_first + (static_cast<uint64_t>(y) * 2 + 1) * native_height / (height * 2u),
-            result->rgba.data() + (static_cast<size_t>(y) * width + x) * 4);
-    for (size_t i = 0; i < count; ++i) {
-        const auto& image = decoded.pixels[i]; const auto& match = matches[i];
-        if (!image.rgba) continue;
-        const int x0 = std::clamp(static_cast<int>(std::floor((match.clip_u - query.u_first) * static_cast<double>(width) / native_width)), 0, static_cast<int>(width));
-        const int y0 = std::clamp(static_cast<int>(std::floor((match.clip_v - query.v_first) * static_cast<double>(height) / native_height)), 0, static_cast<int>(height));
-        const int x1 = std::clamp(static_cast<int>(std::ceil((match.clip_u + match.clip_width - query.u_first) * static_cast<double>(width) / native_width)), 0, static_cast<int>(width));
-        const int y1 = std::clamp(static_cast<int>(std::ceil((match.clip_v + match.clip_height - query.v_first) * static_cast<double>(height) / native_height)), 0, static_cast<int>(height));
-        for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
-            const double u = query.u_first + (x + 0.5) * native_width / width;
-            const double v = query.v_first + (y + 0.5) * native_height / height;
-            if (u < match.clip_u || u >= match.clip_u + match.clip_width ||
-                v < match.clip_v || v >= match.clip_v + match.clip_height) continue;
-            replacement_pixel(image, match.key.semitransparent != 0, linear,
-                (u - match.origin_u) * image.width / match.source_width,
-                (v - match.origin_v) * image.height / match.source_height,
-                result->rgba.data() + (static_cast<size_t>(y) * width + x) * 4);
-        }
-    }
+    fill_native(query, palette, width, height, result->rgba.data());
+    for (size_t i = 0; i < count; ++i)
+        if (decoded.pixels[i].rgba)
+            fill_replacement(query, matches[i], decoded.pixels[i], linear, width, height, result->rgba.data());
     result->cache_key = (UINT64_C(1) << 63) | ++composition_serial;
     result->last_use = ++session->composition_clock;
     session->compositions.push_back(result); session->composition_bytes += bytes;
+    session->compose_work += std::chrono::steady_clock::now() - start;
     return result;
+}
+/* Whether a replacement part covers pixels of the draw. */
+bool part_in_draw(const DuckTextureMatch& match, const HdTextureDrawQuery& query) {
+    return match.clip_u <= query.u_last && match.clip_v <= query.v_last &&
+           match.clip_u + match.clip_width > query.u_first && match.clip_v + match.clip_height > query.v_first;
+}
+/* The part of the page that gets one composed picture: around all replacements, or the whole page for a draw that
+ * reaches outside them. Draws of one page then share it, however their own rectangles differ. */
+HdTextureDrawQuery shared_region(const HdTextureDrawQuery& page, const HdTextureDrawQuery& draw,
+                                 const std::array<DuckTextureMatch,kMaxParts>& matches, size_t count, bool& whole_page) {
+    int u0 = 255, v0 = 255, u1 = 0, v1 = 0;
+    for (size_t i = 0; i < count; ++i) {
+        u0 = std::min<int>(u0, matches[i].clip_u); u1 = std::max<int>(u1, matches[i].clip_u + matches[i].clip_width - 1);
+        v0 = std::min<int>(v0, matches[i].clip_v); v1 = std::max<int>(v1, matches[i].clip_v + matches[i].clip_height - 1);
+    }
+    whole_page = draw.u_first < u0 || draw.v_first < v0 || draw.u_last > u1 || draw.v_last > v1;
+    HdTextureDrawQuery region = page;
+    if (whole_page) return region;
+    region.u_first = static_cast<uint8_t>(u0); region.u_last = static_cast<uint8_t>(u1);
+    region.v_first = static_cast<uint8_t>(v0); region.v_last = static_cast<uint8_t>(v1);
+    return region;
+}
+std::shared_ptr<Composition> page_composition(const HdTextureDrawQuery& page, const HdTextureDrawQuery& draw,
+    const std::array<DuckTextureMatch,kMaxParts>& matches, size_t count) {
+    const uint64_t stamp = duck_texture_pack_match_stamp(session->duck);
+    bool whole_page = false;
+    const HdTextureDrawQuery region = shared_region(page, draw, matches, count, whole_page);
+    for (const auto& known : session->page_compositions)
+        if (known.stamp == stamp && known.whole_page == whole_page) {
+            known.composition->last_use = ++session->composition_clock; return known.composition;
+        }
+    DecodedParts decoded; size_t ready = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const int state = duck_texture_pack_request_decode(session->duck, matches[i].entry_id);
+        if (duck_texture_pack_acquire_decoded(session->duck, matches[i].entry_id, &decoded.pixels[i]) == HD_TEXTURE_LOOKUP_FOUND) ++ready;
+        else if (state != HD_TEXTURE_LOOKUP_ERROR) return {};   /* still loading: one picture when all are there */
+    }
+    auto composition = ready ? compose(region, matches, decoded, count) : nullptr;
+    if (composition) {
+        if (session->page_compositions.size() >= kCompositionCount) session->page_compositions.pop_front();
+        session->page_compositions.push_back({stamp, whole_page, composition});
+    }
+    return composition;
+}
+/* The replacement for a draw from a DuckStation pack: one picture that covers it, or the composed page. */
+bool acquire_parts(const HdTextureDrawQuery& query, int semi, Lease& lease, GpuHdTextureImage& image) {
+    HdTextureDrawQuery page = query;
+    page.u_first = page.v_first = 0; page.u_last = page.v_last = 255;
+    std::array<DuckTextureMatch,kMaxParts> matches{}; size_t count = 0;
+    if (duck_texture_pack_match_parts(session->duck, &page, semi, matches.data(), matches.size(), &count) != HD_TEXTURE_LOOKUP_FOUND) return false;
+    const DuckTextureMatch* only = nullptr; size_t used = 0;
+    for (size_t i = 0; i < count; ++i) if (part_in_draw(matches[i], query)) { only = &matches[i]; ++used; }
+    if (!used) return false;
+    ++session->diag.matched_draws;
+    if (used == 1 && only->clip_u <= query.u_first && only->clip_v <= query.v_first &&
+        only->clip_u + only->clip_width > query.u_last && only->clip_v + only->clip_height > query.v_last) {
+        duck_texture_pack_request_decode(session->duck, only->entry_id);
+        if (duck_texture_pack_acquire_decoded(session->duck, only->entry_id, &lease.duck) != HD_TEXTURE_LOOKUP_FOUND) return false;
+        image.rgba = lease.duck.rgba; image.width = lease.duck.width;
+        image.height = lease.duck.height; image.stride = lease.duck.stride;
+        image.source_width = only->source_width; image.source_height = only->source_height;
+        image.origin_u = only->origin_u; image.origin_v = only->origin_v;
+        image.cache_key = only->entry_id; image.alpha_mode = only->key.semitransparent ? 3 : 2;
+        return true;
+    }
+    lease.composition = page_composition(page, query, matches, count);
+    if (!lease.composition) return false;
+    const auto& composed = *lease.composition;
+    image.rgba = composed.rgba.data(); image.width = composed.width;
+    image.height = composed.height; image.stride = composed.width * 4u;
+    image.source_width = composed.source_width; image.source_height = composed.source_height;
+    image.origin_u = composed.origin_u; image.origin_v = composed.origin_v;
+    image.cache_key = composed.cache_key; image.alpha_mode = 4;
+    return true;
 }
 /* ---- miss diagnostics (docs/HD_TEXTURES.md 5) ---------------------------
  * A packed page that does not match is invisible otherwise: the draw just falls
@@ -429,6 +557,8 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
         gl_renderer_set_hd_texture_mode(next->replacements || next->dump);
         gl_renderer_clear_hd_texture_cache();
         session = std::move(next); ++generation;
+        /* The renderer asks the session whether it dumps, which decides the mode; the new one is known only now. */
+        if (session->dump) gl_renderer_set_hd_texture_mode(1);
         DuckTexturePackInfo info{};
         duck_texture_pack_get_info(session->duck, &info);
         size_t replacements_found = info.replacement_count;
@@ -525,7 +655,7 @@ extern "C" void gpu_hd_textures_set_vram(const uint16_t* vram) { native_vram = v
 extern "C" void gpu_hd_textures_reset_tracking(void) {
     if (!session) return;
     gl_renderer_clear_hd_texture_cache();
-    session->compositions.clear(); session->composition_bytes = 0;
+    session->compositions.clear(); session->composition_bytes = 0; session->page_compositions.clear();
     session->copy_pending = false;
     hd_texture_pack_reset_tracking(session->beetle);
     duck_texture_pack_reset_tracking(session->duck);
@@ -646,38 +776,8 @@ extern "C" int gpu_hd_textures_acquire_draw(uint16_t tp, uint16_t cx, uint16_t c
         image->cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
         image->alpha_mode = 1;
     } else {
-        try {
-            std::array<DuckTextureMatch,kMaxParts> matches{}; size_t count = 0;
-            if (duck_texture_pack_match_parts(session->duck, &query, semi, matches.data(), matches.size(), &count) != HD_TEXTURE_LOOKUP_FOUND || !count) return 0;
-            ++session->diag.matched_draws;
-            DecodedParts decoded; size_t ready = 0;
-            for (size_t i = 0; i < count; ++i) {
-                duck_texture_pack_request_decode(session->duck, matches[i].entry_id);
-                if (duck_texture_pack_acquire_decoded(session->duck, matches[i].entry_id, &decoded.pixels[i]) == HD_TEXTURE_LOOKUP_FOUND) ++ready;
-            }
-            if (!ready) return 0;
-            const auto& match = matches[0];
-            if (count == 1 && match.clip_u <= query.u_first && match.clip_v <= query.v_first &&
-                match.clip_u + match.clip_width > query.u_last && match.clip_v + match.clip_height > query.v_last) {
-                lease->duck = decoded.pixels[0]; decoded.pixels[0] = {};
-                image->rgba = lease->duck.rgba; image->width = lease->duck.width;
-                image->height = lease->duck.height; image->stride = lease->duck.stride;
-                image->source_width = match.source_width; image->source_height = match.source_height;
-                image->origin_u = match.origin_u; image->origin_v = match.origin_v;
-                image->cache_key = match.entry_id;
-                image->alpha_mode = match.key.semitransparent ? 3 : 2;
-            } else {
-                lease->composition = compose(query, matches, decoded, count);
-                if (!lease->composition) return 0;
-                const auto& composed = *lease->composition;
-                image->rgba = composed.rgba.data(); image->width = composed.width;
-                image->height = composed.height; image->stride = composed.width * 4u;
-                image->source_width = query.u_last - query.u_first + 1;
-                image->source_height = query.v_last - query.v_first + 1;
-                image->origin_u = query.u_first; image->origin_v = query.v_first;
-                image->cache_key = composed.cache_key; image->alpha_mode = 4;
-            }
-        } catch (const std::exception&) { return 0; }
+        try { if (!acquire_parts(query, semi, *lease, *image)) return 0; }
+        catch (const std::exception&) { return 0; }
     }
     image->generation = generation; image->lease = lease.release();
     ++session->diag.ready_draws;

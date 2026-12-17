@@ -67,6 +67,9 @@ void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2);
 void gr_fill_rect(int x, int y, int w, int h, uint16_t color);
 /* Black out vram_ext overflow columns; the rect must lie inside the open gate. */
 void gr_clear_overflow(int x, int y, int w, int h);
+/* HD textures without the CPU path, for a game that only samples pages it uploaded or copied
+ * (gl_renderer_set_hd_gpu_raster). On Vulkan a copy then needs no readback. Set before the pack opens. */
+void gr_set_hd_gpu_raster(int allowed);
 void gr_copy_rect(int src_x, int src_y, int dst_x, int dst_y, int w, int h);
 void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2,
                            uint16_t color);

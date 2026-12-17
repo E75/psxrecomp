@@ -88,3 +88,9 @@ session. `pending_dump_sources` counts sources with capture usage awaiting
 finalization; `dumped_textures` counts queued PNG jobs, which can precede files
 appearing. Exit the game to finish capture. Use `present_shot` to capture the composed OpenGL window; native VRAM
 screenshots retain the original artwork.
+
+## Without the CPU raster path
+
+By default a pack draws every primitive on the CPU as well, so a page that the game drew itself can also be matched. A game that only
+samples pages it uploaded or copied does not need that: call `gr_set_hd_gpu_raster(1)` before the pack opens. The GPU then keeps
+rasterizing and only the lookup is added; on Vulkan a copy inside VRAM needs no readback. There is no probe window in this mode.

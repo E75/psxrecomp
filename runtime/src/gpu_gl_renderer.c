@@ -524,6 +524,9 @@ static uint64_t      s_dyn_last_swap_ticks = 0;
 static int           s_cpu_auth_dual = 0;
 /* Independent of netplay: the replacement surface must never become VRAM. */
 static int           s_hd_native_authority = 0;
+/* HD lookups without that authority, for a game that opted in. */
+static int           s_hd_gpu_raster_allowed;
+static int           s_hd_gpu_raster;
 /* A replacements-only HD pack is probed before it is allowed to take VRAM
  * authority: a pack that matches nothing must not force the CPU path. */
 static int           s_hd_probation;
@@ -3099,8 +3102,8 @@ static int   s_tb_mask = 0, s_tb_filter = 0;
 static GLuint s_tb_bank_tex;
 static GLuint s_tb_hd_tex;
 
-#define HD_GL_CACHE_CAP 64
-#define HD_GL_CACHE_BUDGET (128u * 1024u * 1024u)
+#define HD_GL_CACHE_CAP 256
+#define HD_GL_CACHE_BUDGET (256u * 1024u * 1024u)
 typedef struct HdGlTexture {
     uint64_t generation, key;
     uint64_t last_use;
@@ -4112,7 +4115,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     GLuint hd_tex = 0;
     uint32_t hd_window = (uint32_t)(s_tw_mask_x | (s_tw_mask_y << 5) |
                                    (s_tw_off_x << 10) | (s_tw_off_y << 15));
-    if (s_hd_native_authority && !s_selected_bank_tex) {
+    if ((s_hd_native_authority || s_hd_gpu_raster) && !s_selected_bank_tex) {
         if (gpu_hd_textures_acquire_draw(texpage, clut_x, clut_y, lim, hd_window,
                                         semi >= 0, &hd)) {
             hd_tex = hd_gl_texture(&hd);
@@ -5464,6 +5467,8 @@ static void glb_copy_rect(int sx,int sy,int dx,int dy,int w,int h){
     }
     if (!s_raster_ok) return;
     gpu_copy_rect(sx,sy,dx,dy,w,h);
+    /* The pack hashes the moved page from CPU VRAM; after the GPU copy, which first uploads what was pending there. */
+    if (s_hd_gpu_raster) sw_copy_rect(sx,sy,dx,dy,w,h);
 }
 static void glb_draw_textured_triangle(int x0,int y0,int u0,int v0,int x1,int y1,int u1,int v1,int x2,int y2,int u2,int v2,uint16_t cx,uint16_t cy,uint16_t tp){
     const int native_required = cpu_raster_required();
@@ -6816,6 +6821,11 @@ void gl_renderer_set_hd_texture_mode(int on) {
      * eligibility gate below keeps the render thread parked until HD is off. */
     GL_RT_SYNC("set_hd_texture_mode");
     on = on ? 1 : 0;
+    if (s_hd_gpu_raster != (on && s_hd_gpu_raster_allowed)) {
+        flush_flat_batch(); flush_tex_batch();
+        s_hd_gpu_raster = !s_hd_gpu_raster;
+    }
+    if (s_hd_gpu_raster) return;
     if (!on) {
         s_hd_probation = 0; s_hd_pending = 0; s_hd_probation_frames = 0;
         s_hd_probe_limit = 0; s_hd_retry_countdown = 0;
@@ -6845,6 +6855,8 @@ void gl_renderer_set_hd_texture_mode(int on) {
         fflush(stdout);
     }
 }
+
+void gl_renderer_set_hd_gpu_raster(int allowed) { s_hd_gpu_raster_allowed = allowed != 0; }
 
 int gl_renderer_cpu_auth_dual(void) {
     return s_cpu_auth_dual;
@@ -11256,7 +11268,7 @@ static uint16_t rth_prim_flags(void) {
 
 static int gl_rth_eligible(void) {
     extern int psx_netplay_active(void);
-    return s_raster_ok && s_ctx && !s_cpu_auth_dual && !s_hd_native_authority && !s_depth24_skip_up &&
+    return s_raster_ok && s_ctx && !s_cpu_auth_dual && !s_hd_native_authority && !s_hd_gpu_raster && !s_depth24_skip_up &&
            !gpu_display_is_depth24() && !s_interp_enabled && !s_pass_active &&
            !psx_netplay_active() && !psx_openxr_session_active() &&
            gr_backend() == GR_BACKEND_OPENGL;

@@ -22,6 +22,10 @@ int present_shot_take(char* out,int n) { (void)out; (void)n; return 0; }
 int host_osd_image(const uint32_t** p,int* w,int* h) { (void)p; (void)w; (void)h; return 0; }
 int host_osd_volume_image(const uint32_t** p,int* w,int* h) { return host_osd_image(p,w,h); }
 void host_osd_present_done(void) {}
+int psx_rewind_is_open(void) { return 0; }
+int gpu_ws_match_raster_width(void) { return 0; }
+int gpu_ws_match_raster_centre_shift(void) { return 0; }
+void psx_mod_counter_add(const char* name,uint32_t delta) { (void)name; (void)delta; }
 int psx_rewind_overlay_image(const uint32_t** p,int* w,int* h) { return host_osd_image(p,w,h); }
 float psx_rewind_slide(void) { return 0; }
 int psx_savestate_menu_overlay_image(const uint32_t** p,int* w,int* h) { return host_osd_image(p,w,h); }
@@ -162,6 +166,13 @@ static void capture(void) {
 }
 static const uint8_t* sample(int x,int y) { return pixels+(y*64+x)*4; }
 
+/* Upper left replacement pixel of a native texel; the composed picture may cover more than the draw. */
+static const uint8_t* texel(const GpuHdTextureImage* image,int u,int v) {
+    const uint32_t x=(uint32_t)(u-image->origin_u)*image->width/image->source_width;
+    const uint32_t y=(uint32_t)(v-image->origin_v)*image->height/image->source_height;
+    return image->rgba+y*image->stride+x*4;
+}
+
 static void composition_scene(const char* root) {
     const uint16_t tp=12u|(2u<<7);
     const int bounds[4]={0,0,7,1};
@@ -170,15 +181,15 @@ static void composition_scene(const char* root) {
     for(int i=0;i<2000 && !ready;++i) {
         GpuHdTextureImage image={0};
         if(gpu_hd_textures_acquire_draw(tp,0,0,bounds,0,1,&image))
-            ready=image.alpha_mode==4 && image.width==32 && image.height==8 &&
-                image.rgba[8*4+2]>200 && image.rgba[8*4+3]==128;
+            ready=image.alpha_mode==4 && image.width==4*image.source_width && image.height==4*image.source_height &&
+                texel(&image,2,0)[2]>200 && texel(&image,2,0)[3]==128;
         gpu_hd_textures_release_image(&image);if(!ready) SDL_Delay(1);
     }
     if(!ready) {
         GpuHdTextureImage image={0};
         if(gpu_hd_textures_acquire_draw(tp,0,0,bounds,0,1,&image))
             fprintf(stderr,"composition mode=%u size=%ux%u pixel8=%u,%u,%u,%u\n",image.alpha_mode,image.width,image.height,
-                image.rgba[32],image.rgba[33],image.rgba[34],image.rgba[35]);
+                texel(&image,2,0)[0],texel(&image,2,0)[1],texel(&image,2,0)[2],texel(&image,2,0)[3]);
         gpu_hd_textures_release_image(&image);
     }
     check(ready,"adjacent mixed-density replacements decode and compose");
@@ -204,9 +215,9 @@ static void composition_scene(const char* root) {
           "unchanged native content reuses composition cache");
     const uint64_t old_key=first.cache_key;
     gpu_hd_textures_release_image(&first);gpu_hd_textures_release_image(&again);
-    gr_vram_write(775,0,0x7c00);
+    gr_vram_write(775,0,0x7c00);SDL_Delay(20); /* past the composing limit of one frame */
     check(gpu_hd_textures_acquire_draw(tp,0,0,bounds,0,1,&again) && again.cache_key!=old_key &&
-          again.rgba[28*4+2]>200 && again.rgba[28*4+1]<20,
+          texel(&again,7,0)[2]>200 && texel(&again,7,0)[1]<20,
           "native hole write refreshes composed content without touching replacements");
     gpu_hd_textures_release_image(&again);
 
@@ -219,16 +230,16 @@ static void composition_scene(const char* root) {
     ready=0;
     for(int i=0;i<2000 && !ready;++i) {
         if(gpu_hd_textures_acquire_draw(p4_tp,0,300,p4_bounds,0,0,&again))
-            ready=again.alpha_mode==4 && again.rgba[0]>200 && again.rgba[1]<20;
+            ready=again.alpha_mode==4 && texel(&again,0,16)[0]>200 && texel(&again,0,16)[1]<20;
         gpu_hd_textures_release_image(&again);if(!ready) SDL_Delay(1);
     }
     check(ready,"word-aligned P4 partial replacement composes");
-    check(gpu_hd_textures_acquire_draw(p4_tp,0,300,p4_bounds,0,0,&first) && first.rgba[8*4+1]>200 && first.rgba[8*4+3]==128,
+    check(gpu_hd_textures_acquire_draw(p4_tp,0,300,p4_bounds,0,0,&first) && texel(&first,4,16)[1]>200 && texel(&first,4,16)[3]==128,
           "native P4 hole decodes current CLUT and native STP");
     const uint64_t palette_key=first.cache_key;gpu_hd_textures_release_image(&first);
-    gr_vram_write(2,300,0x7c00);
+    gr_vram_write(2,300,0x7c00);SDL_Delay(20); /* past the composing limit of one frame */
     check(gpu_hd_textures_acquire_draw(p4_tp,0,300,p4_bounds,0,0,&again) && again.cache_key!=palette_key &&
-          again.rgba[8*4+2]>200 && again.rgba[8*4+1]<20 && again.rgba[8*4+3]==255,
+          texel(&again,4,16)[2]>200 && texel(&again,4,16)[1]<20 && texel(&again,4,16)[3]==255,
           "CLUT write outside replacement palette range refreshes native holes");
     gpu_hd_textures_release_image(&again);
     gr_fill_rect(0,0,16,16,0x001f);gr_draw_textured_rect(2,8,8,1,0,16,0,300,p4_tp);capture();
@@ -248,7 +259,7 @@ static void composition_scene(const char* root) {
         state();gr_vram_transfer_in(768,0,8,2,part_words);ready=0;
         for(int i=0;i<2000 && !ready;++i) {
             if(gpu_hd_textures_acquire_draw(tp,0,0,bounds,0,0,&again))
-                ready=again.alpha_mode==4 && again.width==32 && again.rgba[24*4]>200;
+                ready=again.alpha_mode==4 && again.width==4*again.source_width && texel(&again,6,0)[0]>200;
             gpu_hd_textures_release_image(&again);if(!ready) SDL_Delay(1);
         }
         check(ready,"mixed-density scaling fixture ready");
@@ -345,7 +356,7 @@ int main(int argc,char** argv) {
           "self-overlap keeps sequential native texture reads");
     const int bounds[4]={0,0,3,3}; GpuHdTextureImage lease={0};
     check(gpu_hd_textures_acquire_draw(texture_page,0,0,bounds,0,0,&lease) && lease.alpha_mode==4 &&
-          lease.rgba[4*4+1]>200 && lease.rgba[0]>200,
+          texel(&lease,1,0)[1]>200 && texel(&lease,0,0)[0]>200,
           "self-overlap preserves surviving replacement regions with new native holes");
     gpu_hd_textures_release_image(&lease);
     gr_vram_transfer_in(512,0,4,4,source_words);
@@ -402,12 +413,21 @@ int main(int argc,char** argv) {
     /* Keep the negative-control run safe when checking an unfixed renderer. */
     if(gl_renderer_render_thread_active()) gl_renderer_render_thread_stop();
     gpu_hd_textures_shutdown();
+    /* A title that opts in keeps the GPU raster: replacements without a CPU copy of the frame. */
+    gl_renderer_set_hd_gpu_raster(1);
+    check(gpu_hd_textures_configure(argv[1],1,0,error,sizeof(error)),"GPU raster session opens");
+    state();gr_vram_transfer_in(512,0,4,4,source_words);wait_ready(0);
+    check(!cpu_vram_authoritative(),"replacements leave VRAM to the GPU raster");
+    gr_fill_rect(0,0,16,16,0x03e0);gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page);capture();
+    check(sample(16,16)[0]>200 && sample(17,16)[2]>200,"replacement is drawn without CPU raster");
+    gpu_hd_textures_shutdown();gl_renderer_set_hd_gpu_raster(0);
     check(gl_renderer_render_thread_start(2),"render thread starts with HD disabled");
     gl_renderer_set_frame_generation(1);
     gl_renderer_render_thread_frame_boundary();
     state(); gr_fill_rect(96,96,4,1,0x1234);
     gl_renderer_render_thread_frame_boundary();
     check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"HD opens while render thread is running");
+    hd_authority_apply(1); /* What the first matching draw leads to at the next present. */
     check(rt_held(),"HD activation takes and holds the GL context");
     check(vram[96*1024+96]==0x1234,"HD activation retains the queued native draw");
     char fg_diag[4096]; gl_renderer_frame_gen_json(fg_diag,sizeof(fg_diag));
@@ -454,6 +474,7 @@ int main(int argc,char** argv) {
     gpu_hd_textures_shutdown();
     gl_renderer_set_frame_generation(0);
     check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"HD session restored for teardown checks");
+    hd_authority_apply(1);
     state(); gr_fill_rect(224,96,4,1,0x5678);
     gl_renderer_render_thread_frame_boundary();
     gl_renderer_render_thread_stop();

@@ -161,6 +161,9 @@ int duck_texture_pack_match_parts(DuckTexturePack* pack,
                                   int semitransparent,
                                   DuckTextureMatch* out_matches,
                                   size_t capacity, size_t* out_count);
+/* Names the result of the last match_parts call; 0 after an error. The same
+ * stamp on a later call means that its page and palette did not change. */
+uint64_t duck_texture_pack_match_stamp(const DuckTexturePack* pack);
 
 /* One bounded background worker; no PNG decoding in the render thread.
  * Pixels retain raw DuckStation alpha bytes. The renderer interprets the
