@@ -1232,6 +1232,7 @@ static int create_swapchain(void) {
         ext.width = (uint32_t)w; ext.height = (uint32_t)h;
     }
     s_sc_extent = ext;
+    if (!ext.width || !ext.height) return 0;   /* minimised: acquire_present tries again */
 
     uint32_t img_count = caps.minImageCount + 1;
     if (caps.maxImageCount && img_count > caps.maxImageCount) img_count = caps.maxImageCount;
@@ -2449,6 +2450,7 @@ void vk_renderer_set_present_mode(int mode) { s_present_mode_req = mode; }
 static int acquire_present(VkImage *out_sc, VkCommandBuffer *out_cb,
                            uint32_t *out_idx, uint32_t *out_frame) {
     uint32_t fr = s_frame_idx % VK_FRAMES;
+    if (!s_swapchain && !create_swapchain()) return 0;
     p_vkWaitForFences(s_dev, 1, &s_fence[fr], VK_TRUE, UINT64_MAX);
     uint32_t img_idx = 0;
     uint64_t acquire_start = SDL_GetPerformanceCounter();
